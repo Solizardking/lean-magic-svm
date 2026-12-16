@@ -85,7 +85,7 @@ fn direct_callback_recreates_counter_only_for_canonical_signed_buffer() {
 
     // Wrong owner.
     base.set_account(buffer, Account { lamports: LAMPORTS_PER_SOL, data: data.clone(), owner: SYSTEM_ID, ..Default::default() }).unwrap();
-    assert_eq!(ix_err(send(&mut base, &payer, &[cb.clone()], &[buffer])), E::IllegalOwner);
+    assert_eq!(ix_err(send(&mut base, &payer, std::slice::from_ref(&cb), &[buffer])), E::IllegalOwner);
 
     // Wrong key (owned by the delegation program, signed, but not the canonical PDA).
     let fake = Address::new_unique();
@@ -268,7 +268,7 @@ fn init_and_increment_rules() {
     // Lamports pre-funded at the counter address do not block init.
     let counter = counter::address(&seeds).0;
     base.set_account(counter, Account { lamports: 12345, ..Default::default() }).unwrap();
-    ok(send(&mut base, &payer, &[ix.clone()], &[]));
+    ok(send(&mut base, &payer, std::slice::from_ref(&ix), &[]));
     let acc = base.get_account(&counter).unwrap();
     assert_eq!(acc.data, counter_data(&seeds, 0));
     assert!(acc.lamports >= base.minimum_balance_for_rent_exemption(counter::SIZE));
