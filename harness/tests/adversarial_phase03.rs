@@ -166,8 +166,8 @@ fn vix(metas: Vec<AccountMeta>, data: Vec<u8>) -> Instruction {
     Instruction::new_with_bytes(VAULT_ID, &data, metas)
 }
 
-fn state_of(mint: &Address) -> (Address, u8) {
-    pda(&[b"state", mint.as_ref()], &VAULT_ID)
+fn state_of(mint: &Address, validator: &Address) -> (Address, u8) {
+    pda(&[b"state", mint.as_ref(), validator.as_ref()], &VAULT_ID)
 }
 fn auth_of(state: &Address) -> (Address, u8) {
     pda(&[b"auth", state.as_ref()], &VAULT_ID)
@@ -397,7 +397,7 @@ impl World {
         let mint_b = rng.addr();
         put(&mut base, mint, TOKEN_ID, mint_bytes(decimals, true, None));
         put(&mut base, mint_b, TOKEN_ID, mint_bytes(decimals, true, None));
-        let (state, state_bump) = state_of(&mint);
+        let (state, state_bump) = state_of(&mint, &validator.pubkey());
         let (auth, auth_bump) = auth_of(&state);
         let mut tokens = BTreeMap::new();
 
@@ -750,7 +750,7 @@ fn pre_init_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'s
             (init_metas(payer, w.state, w.mint, w.vault), d, Some(InvalidInstructionData), "init-short-data")
         }
         8 => (init_metas(payer, w.state, w.mint, w.vault), init_data(&Address::default()), Some(InvalidArgument), "init-zero-validator"),
-        0 => (init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), w.init_data(), Some(InvalidSeeds), "init-noncanonical-state"),
+        0 => (init_metas(payer, state_of(&w.mint_b, &w.validator.pubkey()).0, w.mint, w.vault), w.init_data(), Some(InvalidSeeds), "init-noncanonical-state"),
         1 => (init_metas(payer, rng.addr(), w.mint, w.vault), w.init_data(), Some(InvalidSeeds), "init-random-state"),
         2 => {
             let mut v = init_metas(payer, w.state, w.mint, w.vault);
@@ -1028,7 +1028,7 @@ fn hostile_withdraw(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (
             (None, "attacker as vault authority")
         }
         9 => {
-            metas[6] = r(auth_of(&state_of(&w.mint_b).0).0);
+            metas[6] = r(auth_of(&state_of(&w.mint_b, &w.validator.pubkey()).0).0);
             (None, "other vault's authority")
         }
         10 => {
@@ -1159,7 +1159,7 @@ fn delegated_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'
         let buf = if rng.pct(50) { fake } else { buffer };
         let ix = Instruction::new_with_bytes(
             VAULT_ID,
-            &oracle::callback_data(&[b"state".to_vec(), w.mint.as_ref().to_vec()]),
+            &oracle::callback_data(&[b"state".to_vec(), w.mint.as_ref().to_vec(), w.validator.pubkey().as_ref().to_vec()]),
             vec![wr(w.state), ws(buf), ws(w.relayer.pubkey()), r(SYSTEM_ID)],
         );
         expect_rej(w.base_send(&[ix]), None, &format!("{ctx}: forged undelegate callback"));
@@ -1265,7 +1265,7 @@ fn init_rejects_bad_mints_states_and_accounts() {
     // Token-2022 mint with a matching (Token-2022) vault owned by its authority PDA.
     let m22 = rng.addr();
     put(&mut w.base, m22, TOKEN_2022_ID, mint_bytes(6, true, None));
-    let (s22, _) = state_of(&m22);
+    let (s22, _) = state_of(&m22, &w.validator.pubkey());
     let (a22, _) = auth_of(&s22);
     let v22 = rng.addr();
     put(&mut w.base, v22, TOKEN_2022_ID, token_bytes(&m22, &a22, 0, None, 1, None));
@@ -1278,14 +1278,14 @@ fn init_rejects_bad_mints_states_and_accounts() {
     // Uninitialized classic mint.
     let mu = rng.addr();
     put(&mut w.base, mu, TOKEN_ID, mint_bytes(6, false, None));
-    let (su, _) = state_of(&mu);
+    let (su, _) = state_of(&mu, &w.validator.pubkey());
     let vu = rng.addr();
     put(&mut w.base, vu, TOKEN_ID, token_bytes(&mu, &auth_of(&su).0, 0, None, 1, None));
     expect_rej(w.base_send(&[vix(init_metas(payer, su, mu, vu), w.init_data())]), Some(InvalidAccountData), "uninitialized mint");
 
     // A token account passed as the mint.
     let fake_mint = w.attacker_tok;
-    let (sf, _) = state_of(&fake_mint);
+    let (sf, _) = state_of(&fake_mint, &w.validator.pubkey());
     let vf = rng.addr();
     put(&mut w.base, vf, TOKEN_ID, token_bytes(&fake_mint, &auth_of(&sf).0, 0, None, 1, None));
     expect_rej(w.base_send(&[vix(init_metas(payer, sf, fake_mint, vf), w.init_data())]), Some(InvalidAccountData), "token account as mint");
@@ -1293,7 +1293,7 @@ fn init_rejects_bad_mints_states_and_accounts() {
     // Mint owned by a random program with a valid mint layout.
     let mx = rng.addr();
     put(&mut w.base, mx, MEMO_ID, mint_bytes(6, true, None));
-    let (sx, _) = state_of(&mx);
+    let (sx, _) = state_of(&mx, &w.validator.pubkey());
     let vx = rng.addr();
     put(&mut w.base, vx, TOKEN_ID, token_bytes(&mx, &auth_of(&sx).0, 0, None, 1, None));
     expect_rej(w.base_send(&[vix(init_metas(payer, sx, mx, vx), w.init_data())]), None, "mint owned by another program");
@@ -1304,7 +1304,7 @@ fn init_rejects_bad_mints_states_and_accounts() {
     expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, vs), w.init_data())]), None, "vault owned by state PDA");
 
     // Non-canonical states and wrong system program.
-    expect_rej(w.base_send(&[vix(init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), w.init_data())]), Some(InvalidSeeds), "state of other mint");
+    expect_rej(w.base_send(&[vix(init_metas(payer, state_of(&w.mint_b, &w.validator.pubkey()).0, w.mint, w.vault), w.init_data())]), Some(InvalidSeeds), "state of other mint");
     let mut metas = init_metas(payer, w.state, w.mint, w.vault);
     metas[4] = r(MEMO_ID);
     expect_rej(w.base_send(&[vix(metas, w.init_data())]), None, "fake system program");
@@ -1398,7 +1398,7 @@ fn deposit_hostile_cases() {
     }
 
     // Cross-vault: a second vault for mint B, its state passed with vault A.
-    let (sb, _) = state_of(&w.mint_b);
+    let (sb, _) = state_of(&w.mint_b, &w.validator.pubkey());
     let (ab, _) = auth_of(&sb);
     let vb = Address::new_from_array([0xb7; 32]);
     put(&mut w.base, vb, TOKEN_ID, token_bytes(&w.mint_b, &ab, 0, None, 1, None));
@@ -1446,7 +1446,7 @@ fn withdraw_hostile_cases() {
         ("Token-2022 program", { let mut v = base_metas.clone(); v[5] = r(TOKEN_2022_ID); v }, amt_data(2, 0, 5), Some(IncorrectProgramId)),
         ("fake token program", { let mut v = base_metas.clone(); v[5] = r(MEMO_ID); v }, amt_data(2, 0, 5), Some(IncorrectProgramId)),
         ("attacker as vault authority", { let mut v = base_metas.clone(); v[6] = r(w.attacker); v }, amt_data(2, 0, 5), None),
-        ("other vault's authority", { let mut v = base_metas.clone(); v[6] = r(auth_of(&state_of(&w.mint_b).0).0); v }, amt_data(2, 0, 5), None),
+        ("other vault's authority", { let mut v = base_metas.clone(); v[6] = r(auth_of(&state_of(&w.mint_b, &w.validator.pubkey()).0).0); v }, amt_data(2, 0, 5), None),
         ("non-signer", { let mut v = base_metas.clone(); v[0].is_signer = false; v }, amt_data(2, 0, 5), Some(MissingRequiredSignature)),
         ("zero", base_metas.clone(), amt_data(2, 0, 0), Some(InvalidArgument)),
         ("slot 16", base_metas.clone(), amt_data(2, 16, 5), Some(InvalidArgument)),
@@ -1470,7 +1470,7 @@ fn withdraw_hostile_cases() {
 
     // Cross-vault theft: attacker opens vault B (mint B), deposits, then withdraws with state B
     // against vault A / mint A.
-    let (sb, _) = state_of(&w.mint_b);
+    let (sb, _) = state_of(&w.mint_b, &w.validator.pubkey());
     let (ab, _) = auth_of(&sb);
     let vb = Address::new_from_array([0xb7; 32]);
     put(&mut w.base, vb, TOKEN_ID, token_bytes(&w.mint_b, &ab, 0, None, 1, None));
@@ -1646,7 +1646,7 @@ fn delegated_state_blocks_custody_on_base_and_er() {
 #[test]
 fn forged_undelegate_callbacks_rejected() {
     let (mut w, m) = funded_world(16);
-    let seeds = vec![b"state".to_vec(), w.mint.as_ref().to_vec()];
+    let seeds = vec![b"state".to_vec(), w.mint.as_ref().to_vec(), w.validator.pubkey().as_ref().to_vec()];
     let real_buffer = pda(&[b"undelegate-buffer", w.state.as_ref()], &DLP_ID).0;
     // Attacker-controlled "buffer" holding a ledger that credits the attacker.
     let fake_buffer = Address::new_from_array([0xfb; 32]);

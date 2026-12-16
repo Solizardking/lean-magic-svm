@@ -21,7 +21,7 @@ fn full_custody_lifecycle_through_delegation() {
     assert_eq!(&acc.data[32..64], auth.as_ref(), "vault token owner = vault authority PDA");
     let s = env.read();
     assert_eq!(env.svm.get_account(&state).unwrap().data.len(), STATE_SIZE);
-    assert_eq!((s.bump, s.auth_bump, s.decimals), (vault::state_address(&env.mint).1, auth_bump, DECIMALS));
+    assert_eq!((s.bump, s.auth_bump, s.decimals), (vault::state_address(&env.mint, &env.validator.pubkey()).1, auth_bump, DECIMALS));
     assert_eq!((s.mint, s.vault, s.total()), (env.mint, env.vault, 0));
 
     // Base layer: three users deposit, one withdraws, one moves ledger balance to another.

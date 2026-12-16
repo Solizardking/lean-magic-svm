@@ -12,8 +12,9 @@ pub const STATE_SIZE: usize = 744;
 pub const NUM_SLOTS: usize = 16;
 pub const DECIMALS: u8 = 6;
 
-pub fn state_address(mint: &Address) -> (Address, u8) {
-    pda(&[b"state", mint.as_ref()], &PROGRAM_ID)
+/// The state of the vault for `mint` run by ER `validator`: `["state", mint, validator]`.
+pub fn state_address(mint: &Address, validator: &Address) -> (Address, u8) {
+    pda(&[b"state", mint.as_ref(), validator.as_ref()], &PROGRAM_ID)
 }
 
 pub fn authority(state: &Address) -> (Address, u8) {
@@ -29,7 +30,7 @@ pub fn init(payer: &Address, mint: &Address, vault: &Address, validator: &Addres
         &data,
         vec![
             AccountMeta::new(*payer, true),
-            AccountMeta::new(state_address(mint).0, false),
+            AccountMeta::new(state_address(mint, validator).0, false),
             AccountMeta::new_readonly(*mint, false),
             AccountMeta::new_readonly(*vault, false),
             AccountMeta::new_readonly(SYSTEM_ID, false),
@@ -44,13 +45,13 @@ fn amount_data(op: u8, slot: u8, amount: u64) -> Vec<u8> {
 }
 
 /// Op 1: `amount` from `src` (owned by or delegated to `user`) into slot `slot`.
-pub fn deposit(user: &Address, mint: &Address, vault: &Address, src: &Address, slot: u8, amount: u64) -> Instruction {
+pub fn deposit(user: &Address, state: &Address, mint: &Address, vault: &Address, src: &Address, slot: u8, amount: u64) -> Instruction {
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &amount_data(1, slot, amount),
         vec![
             AccountMeta::new_readonly(*user, true),
-            AccountMeta::new(state_address(mint).0, false),
+            AccountMeta::new(*state, false),
             AccountMeta::new(*src, false),
             AccountMeta::new(*vault, false),
             AccountMeta::new_readonly(*mint, false),
@@ -60,19 +61,18 @@ pub fn deposit(user: &Address, mint: &Address, vault: &Address, src: &Address, s
 }
 
 /// Op 2: `amount` from slot `slot` to the token account `dst`.
-pub fn withdraw(user: &Address, mint: &Address, vault: &Address, dst: &Address, slot: u8, amount: u64) -> Instruction {
-    let state = state_address(mint).0;
+pub fn withdraw(user: &Address, state: &Address, mint: &Address, vault: &Address, dst: &Address, slot: u8, amount: u64) -> Instruction {
     Instruction::new_with_bytes(
         PROGRAM_ID,
         &amount_data(2, slot, amount),
         vec![
             AccountMeta::new_readonly(*user, true),
-            AccountMeta::new(state, false),
+            AccountMeta::new(*state, false),
             AccountMeta::new(*dst, false),
             AccountMeta::new(*vault, false),
             AccountMeta::new_readonly(*mint, false),
             AccountMeta::new_readonly(TOKEN_ID, false),
-            AccountMeta::new_readonly(authority(&state).0, false),
+            AccountMeta::new_readonly(authority(state).0, false),
         ],
     )
 }
@@ -160,11 +160,11 @@ impl Env {
         let mint = Keypair::new();
         token::create_mint(&mut svm, &minter, &mint, &minter.pubkey(), DECIMALS, &TOKEN_ID);
         let mint = mint.pubkey();
-        let state = state_address(&mint).0;
+        let validator = Validator::new(&mut svm);
+        let state = state_address(&mint, &validator.pubkey()).0;
         let vault = Keypair::new();
         token::create_account(&mut svm, &minter, &vault, &mint, &authority(&state).0, &TOKEN_ID);
         let vault = vault.pubkey();
-        let validator = Validator::new(&mut svm);
         ok(send(&mut svm, &minter, &[init(&minter.pubkey(), &mint, &vault, &validator.pubkey())], &[]));
         let env = Env { svm, minter, mint, vault, state, validator, donated: 0 };
         env.check();
@@ -214,11 +214,11 @@ impl Env {
     }
 
     pub fn deposit_ix(&self, user: &Address, slot: u8, amount: u64) -> Instruction {
-        deposit(user, &self.mint, &self.vault, &self.ata(user), slot, amount)
+        deposit(user, &self.state, &self.mint, &self.vault, &self.ata(user), slot, amount)
     }
 
     pub fn withdraw_ix(&self, user: &Address, slot: u8, amount: u64) -> Instruction {
-        withdraw(user, &self.mint, &self.vault, &self.ata(user), slot, amount)
+        withdraw(user, &self.state, &self.mint, &self.vault, &self.ata(user), slot, amount)
     }
 
     pub fn deposit(&mut self, user: &Keypair, slot: u8, amount: u64) -> TxResult {

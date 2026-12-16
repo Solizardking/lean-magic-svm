@@ -1,16 +1,16 @@
 /-
   MagicExamples.Vault — minimal ER-aware SPL token custody on `MagicSVM` and `MagicSVM.Token`.
 
-  One vault per mint. Tokens sit in a classic SPL token account (the *vault*) whose token owner
-  is the vault authority PDA. A program-owned *state* PDA keeps the mint, the vault key, the ER
-  validator chosen at Init and a 16-slot ledger of who owns how much. Deposits and withdrawals move real tokens on the base
-  layer. The state can be delegated to an Ephemeral Rollup, where users move ledger balances
+  One vault per (mint, ER validator). Tokens sit in a classic SPL token account (the *vault*)
+  whose token owner is the vault authority PDA. A program-owned *state* PDA keeps the mint, the
+  vault key, the ER validator and a 16-slot ledger of who owns how much. Deposits and
+  withdrawals move real tokens on the base layer. The state can be delegated to an Ephemeral Rollup, where users move ledger balances
   between slots (`Transfer`) without touching tokens; commit + undelegate brings the ledger back
   and withdrawals resume. The vault token account and its authority are never delegated.
 
   PDAs (this program):
-    state            ["state", mint]           holds the ledger; delegated to the ER
-    vault authority  ["auth", state]           token owner of the vault; signs withdrawals
+    state            ["state", mint, validator] holds the ledger; delegated to the ER
+    vault authority  ["auth", state]            token owner of the vault; signs withdrawals
   (`MagicSVM.Token.vaultWithdrawSigned` signs with a 4-byte tag, so the authority seed is "auth".)
 
   State layout (744 bytes):
@@ -44,14 +44,15 @@
 
   Rules:
   - No account may appear twice in ops 0–3 (`InvalidAccountData`).
-  - Init: `state` = canonical PDA `["state", mint]` (`InvalidSeeds`), still empty
+  - Init: `state` = canonical PDA `["state", mint, validator]` (`InvalidSeeds`), still empty
     (`AccountAlreadyInitialized`). `mint` is an initialized classic SPL Token mint, `vault` an
     initialized, unfrozen classic SPL token account of that mint whose token owner is the vault
     authority PDA, with no delegate and no close authority. Token-2022 mints or accounts fail with
     `IllegalOwner`, a vault owned by anyone else with `IllegalOwner`, everything else with
     `InvalidAccountData`. Tokens already in the vault are not credited to anyone. Lamports
     pre-funded at the state address are fine. `validator` must not be all zeros
-    (`InvalidArgument`); it is stored and can never change.
+    (`InvalidArgument`). It is part of the state's address, so it can never change and nobody
+    can take the vault for a mint away from other validators by initializing it first.
   - Deposit / Withdraw / Transfer need `state` owned by this program (`IllegalOwner` otherwise,
     e.g. on the base layer while it is delegated), writable and 744 bytes (`InvalidAccountData`);
     `user` must sign; `amount > 0` and every slot `< 16` (`InvalidArgument`).
@@ -82,10 +83,11 @@
     every instruction, with equality unless someone sent tokens straight to the vault.
 
   Trust and limits (this is an example, not a production vault):
-  - The validator stored at Init decides the committed ledger and is the only one that can
+  - The validator in the state's seeds decides the committed ledger and is the only one that can
     commit or undelegate (the delegation program accepts commits only from the validator recorded
-    at delegation). Whoever runs Init for a mint picks it, first come; check it before depositing.
-    If that validator stops, a delegated state stays delegated and withdrawals stay blocked.
+    at delegation). Depositors pick the vault of a validator they trust: a dishonest validator can
+    commit any ledger. If that validator stops, a delegated state stays delegated and withdrawals
+    stay blocked.
   - Any payer may delegate (to the stored validator), which pauses deposits and withdrawals
     until someone commits and undelegates on the ER (any payer may do that too).
   - 16 slots, never freed: anyone can claim free slots with 1-unit deposits.
@@ -159,8 +161,8 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   SolanaM.require ((← AccountView.dataLen state) == 0) Err.accountAlreadyInitialized
   SolanaM.require (!(← keyEq4 validator 0 0 0 0)) Err.invalidArgument
 
-  -- 96 state seed group, 8 "state", 8 "auth", 8 bumps (state @0, auth @1), 32 PDA out,
-  -- 32 auth seed group (2 x 16)
+  -- 96 state seed group ["state", mint, validator], 8 "state", 8 "auth", 8 bumps (state @0,
+  -- auth @1), 32 PDA out, 32 auth seed group (2 x 16)
   let buf ← stackAlloc 184
   let stateTag  := buf + 96
   let authTag   := buf + 104
@@ -170,8 +172,8 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   storeU32 stateTag 0 STATE_SEED_W0
   storeU8 stateTag 4 STATE_SEED_B4
   storeU32 authTag 0 AUTH_TAG
-  let seeds ← Seeds.write2 buf stateTag 5 (AccountView.keyPtr mint) 32
-  SolanaM.require ((← tryFindProgramAddress seeds 2 progId out bump) == 0) Err.invalidSeeds
+  let seeds ← Seeds.write3 buf stateTag 5 (AccountView.keyPtr mint) 32 validator 32
+  SolanaM.require ((← tryFindProgramAddress seeds 3 progId out bump) == 0) Err.invalidSeeds
   SolanaM.require (← pubkeyEq out (AccountView.keyPtr state)) Err.invalidSeeds
   -- `out` becomes the vault authority `["auth", state]` (its bump at `bump + 1`).
   let auth ← Seeds.write2 authSeeds authTag 4 (AccountView.keyPtr state) 32
@@ -179,7 +181,7 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   let decimals ← Token.requireMint mint
   Token.requireTokenAccount vault (AccountView.keyPtr mint) out
 
-  createPdaWithSigners sysProg payer state STATE_SIZE progId (← Seeds.addBump buf bump 2)
+  createPdaWithSigners sysProg payer state STATE_SIZE progId (← Seeds.addBump buf bump 3)
   AccountView.writeDataU8 state OFF_BUMP (← loadU8 bump 0)
   AccountView.writeDataU8 state OFF_AUTH_BUMP (← loadU8 bump 1)
   AccountView.writeDataU8 state OFF_DECIMALS decimals
@@ -246,20 +248,20 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   storeU64 src 32 (← checkedSub64 (← loadU64 src 32) amount Err.insufficientFunds)
   storeU64 dst 32 (← checkedAdd64 (← loadU64 dst 32) amount)
 
-/-- `op = 4`: delegate the state to the validator stored at Init. -/
+/-- `op = 4`: delegate the state to its validator. -/
 @[noinline] def delegate (a0 : AccountView) (progId ixPtr : Ptr) : SolanaM Unit := do
   let a ← DelegateAccounts.parse a0
   checkState a.pda progId
   let cfm ← loadU32 ixPtr 1
-  -- Delegation zeroes the state's data: copy the seeds ["state", mint] and the validator to the
-  -- stack first.
+  -- Delegation zeroes the state's data: copy the seeds ["state", mint, validator] to the stack
+  -- first.
   let buf ← stackAlloc 72
   storeU32 buf 0 STATE_SEED_W0
   storeU8 buf 4 STATE_SEED_B4
   pubkeyCopy (buf + 8) (AccountView.dataPtr a.pda + OFF_MINT)
   pubkeyCopy (buf + 40) (AccountView.dataPtr a.pda + OFF_VALIDATOR)
   let bump ← AccountView.readDataU8 a.pda OFF_BUMP
-  delegate2 a progId buf 5 (buf + 8) 32 bump STATE_SIZE cfm (buf + 40)
+  delegate3 a progId buf 5 (buf + 8) 32 (buf + 40) 32 bump STATE_SIZE cfm (buf + 40)
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input

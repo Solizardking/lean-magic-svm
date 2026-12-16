@@ -34,7 +34,7 @@ fn token_account(env: &mut Env, mint: &Address, owner: &Address, program: &Addre
 /// Send `ix` and return its error, checking that no state was created for `mint`.
 fn init_err(env: &mut Env, payer: &Keypair, mint: &Address, ix: Instruction) -> E {
     let err = ix_err(send(&mut env.svm, payer, &[ix], &[]));
-    let state = vault::state_address(mint).0;
+    let state = vault::state_address(mint, &env.validator.pubkey()).0;
     assert!(env.svm.get_account(&state).is_none_or(|a| a.data.is_empty()), "state must not exist");
     err
 }
@@ -46,10 +46,10 @@ fn init_rejects_bad_vaults_and_mints() {
     let payer = funded(&mut env.svm);
     let p = payer.pubkey();
     let mint = new_mint(&mut env, &TOKEN_ID);
-    let auth = vault::authority(&vault::state_address(&mint).0).0;
+    let val = env.validator.pubkey();
+    let auth = vault::authority(&vault::state_address(&mint, &val).0).0;
     let good = token_account(&mut env, &mint, &auth, &TOKEN_ID);
     let attacker = Keypair::new();
-    let val = env.validator.pubkey();
 
     // Wrong mint: a vault of another mint, owned by this state's authority.
     let other_mint = new_mint(&mut env, &TOKEN_ID);
@@ -90,7 +90,7 @@ fn init_rejects_bad_vaults_and_mints() {
     let tx = solana_transaction::Transaction::new_signed_with_payer(&[create, init_mint], Some(&p), &[&payer, &fmint], env.svm.latest_blockhash());
     ok(env.svm.send_transaction(tx));
     let fmint = fmint.pubkey();
-    let fauth = vault::authority(&vault::state_address(&fmint).0).0;
+    let fauth = vault::authority(&vault::state_address(&fmint, &val).0).0;
     let v = token_account(&mut env, &fmint, &fauth, &TOKEN_ID);
     let freeze = spl_token_interface::instruction::freeze_account(&TOKEN_ID, &v, &fmint, &p, &[]).unwrap();
     ok(send(&mut env.svm, &payer, &[freeze], &[]));
@@ -98,7 +98,7 @@ fn init_rejects_bad_vaults_and_mints() {
 
     // Token-2022 mint and vault; a classic mint with a Token-2022 vault; a wallet as the mint.
     let m22 = new_mint(&mut env, &TOKEN_2022_ID);
-    let auth22 = vault::authority(&vault::state_address(&m22).0).0;
+    let auth22 = vault::authority(&vault::state_address(&m22, &val).0).0;
     let v22 = token_account(&mut env, &m22, &auth22, &TOKEN_2022_ID);
     assert_eq!(init_err(&mut env, &payer, &m22, vault::init(&p, &m22, &v22, &val)), E::IllegalOwner, "Token-2022 mint");
     let v22 = token_account(&mut env, &m22, &auth, &TOKEN_2022_ID);
@@ -109,8 +109,11 @@ fn init_rejects_bad_vaults_and_mints() {
     // Non-canonical state address (another mint's state), unsigned payer, wrong system program,
     // duplicate accounts, too few accounts.
     let mut ix = vault::init(&p, &mint, &good, &val);
-    ix.accounts[1].pubkey = vault::state_address(&other_mint).0;
+    ix.accounts[1].pubkey = vault::state_address(&other_mint, &val).0;
     assert_eq!(init_err(&mut env, &payer, &mint, ix), E::InvalidSeeds, "state of another mint");
+    let mut ix = vault::init(&p, &mint, &good, &val);
+    ix.accounts[1].pubkey = vault::state_address(&mint, &attacker.pubkey()).0;
+    assert_eq!(init_err(&mut env, &payer, &mint, ix), E::InvalidSeeds, "state of another validator");
     let mut ix = vault::init(&p, &mint, &good, &val);
     ix.accounts[0].is_signer = false;
     let fee = funded(&mut env.svm);
@@ -134,10 +137,19 @@ fn init_rejects_bad_vaults_and_mints() {
 
     // The good vault works once; a second init fails.
     ok(send(&mut env.svm, &payer, &[vault::init(&p, &mint, &good, &val)], &[]));
-    let s = vault::State::decode(&env.svm.get_account(&vault::state_address(&mint).0).unwrap().data);
+    let s = vault::State::decode(&env.svm.get_account(&vault::state_address(&mint, &val).0).unwrap().data);
     assert_eq!((s.mint, s.vault, s.validator, s.total()), (mint, good, val, 0));
     let ix = vault::init(&p, &mint, &good, &val);
     assert_eq!(ix_err(send(&mut env.svm, &payer, &[ix], &[])), E::AccountAlreadyInitialized, "re-init");
+
+    // The validator is part of the state's address: initializing the vault of a mint first does
+    // not stop another validator's vault for the same mint, and neither can see the other's ledger.
+    let other = attacker.pubkey();
+    let other_state = vault::state_address(&mint, &other).0;
+    let v = token_account(&mut env, &mint, &vault::authority(&other_state).0, &TOKEN_ID);
+    ok(send(&mut env.svm, &payer, &[vault::init(&p, &mint, &v, &other)], &[]));
+    let s = vault::State::decode(&env.svm.get_account(&other_state).unwrap().data);
+    assert_eq!((s.mint, s.vault, s.validator), (mint, v, other));
 }
 
 #[test]
