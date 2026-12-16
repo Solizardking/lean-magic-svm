@@ -29,8 +29,9 @@ cleanup() { if [[ $keep == 0 ]]; then rm -rf "$work"; else echo "clone kept at $
 trap cleanup EXIT
 
 sha=$(git -C "$root" rev-parse HEAD)
-git clone --quiet --no-local "$root" "$work/repo"
-git -C "$work/repo" checkout --quiet --detach "$sha"
+git clone --quiet --no-local --no-checkout "$root" "$work/repo"
+git -C "$work/repo" fetch --quiet "$root" HEAD   # also works for a detached HEAD (CI merge refs)
+git -C "$work/repo" checkout --quiet --detach FETCH_HEAD
 if [[ $include_uncommitted == 1 ]]; then
   git -C "$root" diff --binary HEAD > "$work/uncommitted.patch"
   if [[ -s $work/uncommitted.patch ]]; then git -C "$work/repo" apply "$work/uncommitted.patch"; fi
