@@ -1,0 +1,8 @@
+.lake/
+build/
+target/
+node_modules/
+dist/
+*-keypair.json
+*.keypair.json
+.DS_Store
