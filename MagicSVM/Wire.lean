@@ -77,7 +77,7 @@ def checkDelegate (j : Json) : Option Bool := do
   let cfm ← (← field j "commit_frequency_ms").getNat?.toOption
   let validator ← match field j "validator" with
     | some .null | none => some none
-    | some _ => some (bytesField j "validator")
+    | some _ => (bytesField j "validator").filter (·.length == 32) |>.map some
   return delegateData cfm (← seedsField j) validator == (← bytesField j "data")
 
 def checkIntent (j : Json) : Option Bool := do
@@ -94,5 +94,8 @@ def checkCallback (j : Json) : Option Bool := do
 
 -- The checker itself rejects a corrupted vector.
 #guard !allVectors "[{\"accounts\": 1, \"undelegate\": false, \"data\": \"00\"}]" checkIntent
+-- A malformed validator fails the check instead of reading as `None` (17 zero bytes = `None`).
+#guard allVectors "[{\"commit_frequency_ms\": 0, \"seeds\": [], \"validator\": null, \"data\": \"0000000000000000000000000000000000\"}]" checkDelegate
+#guard !allVectors "[{\"commit_frequency_ms\": 0, \"seeds\": [], \"validator\": \"zz\", \"data\": \"0000000000000000000000000000000000\"}]" checkDelegate
 
 end MagicSVM.Wire

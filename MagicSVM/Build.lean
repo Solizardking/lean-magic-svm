@@ -1,8 +1,10 @@
 /-
   MagicSVM.Build — `lake exe magic-build <Module> <Decl> <out.so> [--fast | --require-certified]`
 
-  Compiles a lean-svm entrypoint to an sBPF v3 ELF. Certified compilation is tried first; if it
-  fails, the fast (uncertified) compiler is used and a loud `UNCERTIFIED: <reason>` line is
+  Compiles a lean-svm entrypoint to an sBPF v3 ELF. Certified compilation (upstream's default
+  `compat` mode: certified lowering, validated optimizer passes, refinement of the shipped ELF; not
+  `strict` mode's source-bound replay, which both examples fail at the pinned lean-svm) is tried
+  first; if it fails, the fast (uncertified) compiler is used and a loud `UNCERTIFIED: <reason>` line is
   printed (exit 0). `--require-certified` makes a certification failure fatal; `--fast` skips
   certification. The module must be built first (`lake build <Module>`); the search path comes
   from `LEAN_PATH`, which `lake exe` sets for every package in the workspace.
@@ -52,7 +54,7 @@ def run (args : List String) : IO UInt32 := do
     | .ok res =>
       writeElf outPath res.elfBytes
       IO.println res.formatCertStats
-      IO.println s!"CERTIFIED: {declStr} -> {outStr} ({res.elfBytes.size} bytes)"
+      IO.println s!"CERTIFIED (compat): {declStr} -> {outStr} ({res.elfBytes.size} bytes)"
       return 0
     | .error err =>
       if requireCertified then
