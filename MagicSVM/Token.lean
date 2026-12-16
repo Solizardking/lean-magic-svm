@@ -7,6 +7,8 @@
   A vault is a token account whose token owner is a PDA of the calling program. Validate it once
   with `requireTokenAccount` (when you store its key), then move tokens with `vaultDeposit` (the
   user signs) and `vaultWithdrawSigned` (the PDA `[tag (4 bytes), keySeed (32 bytes), bump]` signs).
+  Neither helper validates the vault or the mint: on every call the caller must require the
+  passed vault and mint keys to equal the stored ones (and pass the stored decimals).
   Both re-read the vault after the CPI and require its balance to have moved by exactly `amount`,
   so a self-transfer (source or destination = the vault) fails instead of moving nothing.
 
