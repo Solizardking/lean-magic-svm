@@ -31,7 +31,7 @@ const TOKEN_ID: Address = Address::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWu
 const TOKEN_2022_ID: Address = Address::from_str_const("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
 const MEMO_ID: Address = Address::from_str_const("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 const SO: &str = "build/vault.so";
-const STATE_LEN: usize = 712;
+const STATE_LEN: usize = 744;
 const SLOTS: usize = 16;
 const NO_FREQ: u32 = u32::MAX;
 
@@ -177,11 +177,12 @@ fn init_metas(payer: Address, state: Address, mint: Address, vault: Address) -> 
     vec![ws(payer), wr(state), r(mint), r(vault), r(SYSTEM_ID)]
 }
 
-fn delegate_ix(payer: Address, state: Address, validator: Address) -> Instruction {
+/// `[4, commit_frequency_ms u32]` ++ `trailing` (documented as ignored; the program always
+/// delegates to the stored validator).
+fn delegate_ix(payer: Address, state: Address, trailing: &[u8]) -> Instruction {
     let mut data = vec![4u8];
     data.extend(NO_FREQ.to_le_bytes());
-    data.push(1);
-    data.extend(validator.as_ref());
+    data.extend(trailing);
     vix(
         vec![
             ws(payer),
@@ -195,6 +196,28 @@ fn delegate_ix(payer: Address, state: Address, validator: Address) -> Instructio
         ],
         data,
     )
+}
+
+/// Trailing bytes in the pre-pinning wire format, naming `validator`.
+fn pick_validator(validator: &Address) -> Vec<u8> {
+    let mut d = vec![1u8];
+    d.extend(validator.as_ref());
+    d
+}
+
+fn init_data(validator: &Address) -> Vec<u8> {
+    let mut d = vec![0u8];
+    d.extend(validator.as_ref());
+    d
+}
+
+/// The validator named in the delegation program's record for `state`.
+fn record_validator(svm: &LiteSVM, state: &Address) -> Address {
+    let rec = svm
+        .get_account(&dlp_api::pda::delegation_record_pda_from_delegated_account(state))
+        .expect("delegation record");
+    assert_eq!(rec.owner, DLP_ID, "delegation record owner");
+    Address::new_from_array(rec.data[8..40].try_into().unwrap())
 }
 
 fn commit_ix(payer: Address, state: Address, undelegate: bool) -> Instruction {
@@ -296,6 +319,7 @@ struct Decoded {
     mint: Address,
     vault: Address,
     slots: Ledger,
+    validator: Address,
 }
 
 fn decode(data: &[u8]) -> Decoded {
@@ -306,7 +330,7 @@ fn decode(data: &[u8]) -> Decoded {
         let o = 72 + 40 * i;
         *slot = (key(o), u64::from_le_bytes(data[o + 32..o + 40].try_into().unwrap()));
     }
-    Decoded { bump: data[0], auth_bump: data[1], decimals: data[2], mint: key(8), vault: key(40), slots }
+    Decoded { bump: data[0], auth_bump: data[1], decimals: data[2], mint: key(8), vault: key(40), slots, validator: key(712) }
 }
 
 fn sum(l: &Ledger) -> u128 {
@@ -475,6 +499,10 @@ impl World {
         vec![s(user), wr(self.state)]
     }
 
+    fn init_data(&self) -> Vec<u8> {
+        init_data(&self.validator.pubkey())
+    }
+
     fn er_send(&mut self, payer: &Keypair, ixs: &[Instruction]) -> Res {
         let delegated = [self.state];
         attempt(&mut self.er, payer, ixs, Some(&delegated))
@@ -485,7 +513,7 @@ impl World {
     }
 
     fn init(&mut self) -> Res {
-        let ix = vix(init_metas(self.relayer.pubkey(), self.state, self.mint, self.vault), vec![0]);
+        let ix = vix(init_metas(self.relayer.pubkey(), self.state, self.mint, self.vault), self.init_data());
         self.base_send(&[ix])
     }
 
@@ -498,6 +526,9 @@ impl World {
         } else {
             let acc = acc.unwrap_or_else(|| panic!("{ctx}: state missing"));
             let want_owner = if m.delegated { DLP_ID } else { VAULT_ID };
+            if m.delegated {
+                assert_eq!(record_validator(&self.base, &self.state), self.validator.pubkey(), "{ctx}: delegated to the stored validator");
+            }
             assert_eq!(acc.owner, want_owner, "{ctx}: state owner");
             self.check_state(&acc.data, &m.base, &format!("{ctx} [base]"));
             assert!(acc.lamports >= self.base.minimum_balance_for_rent_exemption(STATE_LEN), "{ctx}: state rent-exempt");
@@ -524,6 +555,7 @@ impl World {
         assert_eq!(d.decimals, self.decimals, "{ctx}: decimals");
         assert_eq!(d.mint, self.mint, "{ctx}: mint");
         assert_eq!(d.vault, self.vault, "{ctx}: vault");
+        assert_eq!(d.validator, self.validator.pubkey(), "{ctx}: stored validator");
         for i in 0..SLOTS {
             assert_eq!(d.slots[i], ledger[i], "{ctx}: slot {i}");
             assert!(!(free(&d.slots[i].0) && d.slots[i].1 != 0), "{ctx}: free slot {i} holds a balance");
@@ -698,7 +730,7 @@ fn random_run(seed: u64, steps: usize) {
 fn pre_init_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'static str, bool) {
     use InstructionError::*;
     let roll = rng.below(100);
-    if roll < 25 {
+    if roll < 8 {
         let ok = judge(w.init(), Ok(()), &format!("{ctx}: init"));
         m.initialized = true;
         return ("init", ok);
@@ -706,21 +738,27 @@ fn pre_init_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'s
     if roll < 75 {
         let i = rng.below(w.bad_vaults.len() as u64) as usize;
         let (name, key, want) = w.bad_vaults[i].clone();
-        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, key), vec![0]);
+        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, key), w.init_data());
         expect_rej(w.base_send(&[ix]), want, &format!("{ctx}: init with {name}"));
         return ("init-bad-vault", false);
     }
     let payer = w.relayer.pubkey();
-    let (metas, data, want, name): (Vec<AccountMeta>, Vec<u8>, Option<InstructionError>, &'static str) = match rng.below(7) {
-        0 => (init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), vec![0], Some(InvalidSeeds), "init-noncanonical-state"),
-        1 => (init_metas(payer, rng.addr(), w.mint, w.vault), vec![0], Some(InvalidSeeds), "init-random-state"),
+    let (metas, data, want, name): (Vec<AccountMeta>, Vec<u8>, Option<InstructionError>, &'static str) = match rng.below(9) {
+        7 => {
+            let mut d = w.init_data();
+            d.truncate(1 + rng.below(32) as usize);
+            (init_metas(payer, w.state, w.mint, w.vault), d, Some(InvalidInstructionData), "init-short-data")
+        }
+        8 => (init_metas(payer, w.state, w.mint, w.vault), init_data(&Address::default()), Some(InvalidArgument), "init-zero-validator"),
+        0 => (init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), w.init_data(), Some(InvalidSeeds), "init-noncanonical-state"),
+        1 => (init_metas(payer, rng.addr(), w.mint, w.vault), w.init_data(), Some(InvalidSeeds), "init-random-state"),
         2 => {
             let mut v = init_metas(payer, w.state, w.mint, w.vault);
             v[4] = r(MEMO_ID);
-            (v, vec![0], None, "init-fake-system")
+            (v, w.init_data(), None, "init-fake-system")
         }
-        3 => (init_metas(payer, w.state, w.mint, w.mint), vec![0], Some(InvalidAccountData), "init-dup-vault=mint"),
-        4 => (init_metas(payer, w.state, w.mint_b, w.vault), vec![0], None, "init-wrong-mint"),
+        3 => (init_metas(payer, w.state, w.mint, w.mint), w.init_data(), Some(InvalidAccountData), "init-dup-vault=mint"),
+        4 => (init_metas(payer, w.state, w.mint_b, w.vault), w.init_data(), None, "init-wrong-mint"),
         5 => (w.deposit_metas(w.users[0], w.user_tok[0]), amt_data(1, 0, 1), Some(IllegalOwner), "deposit-before-init"),
         _ => (w.withdraw_metas(w.users[0], w.user_tok[0]), amt_data(2, 0, 1), Some(IllegalOwner), "withdraw-before-init"),
     };
@@ -798,15 +836,32 @@ fn base_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'stati
         return hostile_withdraw(rng, w, m, ctx);
     }
     if roll < 95 {
-        let res = w.init();
-        expect_rej(res, Some(AccountAlreadyInitialized), &format!("{ctx}: re-init"));
+        // Re-init with valid data, short data, or a zero validator: all must fail (and the
+        // stored validator must not change).
+        let (data, want) = match rng.below(3) {
+            0 => (w.init_data(), Some(AccountAlreadyInitialized)),
+            1 => (w.init_data()[..1 + rng.below(32) as usize].to_vec(), None),
+            _ => (init_data(&Address::default()), None),
+        };
+        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, w.vault), data);
+        expect_rej(w.base_send(&[ix]), want, &format!("{ctx}: re-init"));
+        let other = Validator::new(&mut w.base);
+        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, w.vault), init_data(&other.pubkey()));
+        expect_rej(w.base_send(&[ix]), Some(AccountAlreadyInitialized), &format!("{ctx}: re-init with another validator"));
         return ("re-init", false);
     }
     // Delegate by a random payer to our validator; then open the ER session.
     let payer = w.base_payers[rng.below(3) as usize].insecure_clone();
-    let ix = delegate_ix(payer.pubkey(), w.state, w.validator.pubkey());
+    let trailing = match rng.below(4) {
+        0 => vec![],
+        1 => pick_validator(&rng.addr()),
+        2 => pick_validator(&w.base_payers[0].pubkey()),
+        _ => (0..rng.below(40)).map(|_| rng.below(256) as u8).collect(),
+    };
+    let ix = delegate_ix(payer.pubkey(), w.state, &trailing);
     let res = attempt(&mut w.base, &payer, &[ix], None);
-    expect_ok(res, &format!("{ctx}: delegate"));
+    expect_ok(res, &format!("{ctx}: delegate (trailing {} bytes)", trailing.len()));
+    assert_eq!(record_validator(&w.base, &w.state), w.validator.pubkey(), "{ctx}: delegated to the stored validator");
     m.delegated = true;
     m.delegator = payer.pubkey();
     m.commit_id = 0;
@@ -1089,7 +1144,7 @@ fn delegated_step(rng: &mut Rng, w: &mut World, m: &mut Model, ctx: &str) -> (&'
     if roll < 72 {
         let payer = w.base_payers[rng.below(3) as usize].insecure_clone();
         let res = if rng.pct(50) {
-            attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, w.validator.pubkey())], None)
+            attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, &[])], None)
         } else {
             w.init()
         };
@@ -1190,7 +1245,7 @@ fn init_rejects_every_bad_vault() {
     let mut rng = Rng(7);
     let (mut w, mut m) = World::new(&mut rng, 2, 0);
     for (name, key, want) in w.bad_vaults.clone() {
-        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, key), vec![0]);
+        let ix = vix(init_metas(w.relayer.pubkey(), w.state, w.mint, key), w.init_data());
         expect_rej(w.base_send(&[ix]), want, &format!("init with {name}"));
         w.check(&m, name);
     }
@@ -1214,11 +1269,11 @@ fn init_rejects_bad_mints_states_and_accounts() {
     let (a22, _) = auth_of(&s22);
     let v22 = rng.addr();
     put(&mut w.base, v22, TOKEN_2022_ID, token_bytes(&m22, &a22, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, s22, m22, v22), vec![0])]), Some(IllegalOwner), "Token-2022 mint + vault");
+    expect_rej(w.base_send(&[vix(init_metas(payer, s22, m22, v22), w.init_data())]), Some(IllegalOwner), "Token-2022 mint + vault");
     // Token-2022 mint with a classic vault.
     let v22c = rng.addr();
     put(&mut w.base, v22c, TOKEN_ID, token_bytes(&m22, &a22, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, s22, m22, v22c), vec![0])]), Some(IllegalOwner), "Token-2022 mint");
+    expect_rej(w.base_send(&[vix(init_metas(payer, s22, m22, v22c), w.init_data())]), Some(IllegalOwner), "Token-2022 mint");
 
     // Uninitialized classic mint.
     let mu = rng.addr();
@@ -1226,14 +1281,14 @@ fn init_rejects_bad_mints_states_and_accounts() {
     let (su, _) = state_of(&mu);
     let vu = rng.addr();
     put(&mut w.base, vu, TOKEN_ID, token_bytes(&mu, &auth_of(&su).0, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, su, mu, vu), vec![0])]), Some(InvalidAccountData), "uninitialized mint");
+    expect_rej(w.base_send(&[vix(init_metas(payer, su, mu, vu), w.init_data())]), Some(InvalidAccountData), "uninitialized mint");
 
     // A token account passed as the mint.
     let fake_mint = w.attacker_tok;
     let (sf, _) = state_of(&fake_mint);
     let vf = rng.addr();
     put(&mut w.base, vf, TOKEN_ID, token_bytes(&fake_mint, &auth_of(&sf).0, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, sf, fake_mint, vf), vec![0])]), Some(InvalidAccountData), "token account as mint");
+    expect_rej(w.base_send(&[vix(init_metas(payer, sf, fake_mint, vf), w.init_data())]), Some(InvalidAccountData), "token account as mint");
 
     // Mint owned by a random program with a valid mint layout.
     let mx = rng.addr();
@@ -1241,33 +1296,45 @@ fn init_rejects_bad_mints_states_and_accounts() {
     let (sx, _) = state_of(&mx);
     let vx = rng.addr();
     put(&mut w.base, vx, TOKEN_ID, token_bytes(&mx, &auth_of(&sx).0, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, sx, mx, vx), vec![0])]), None, "mint owned by another program");
+    expect_rej(w.base_send(&[vix(init_metas(payer, sx, mx, vx), w.init_data())]), None, "mint owned by another program");
 
     // Vault whose token owner is the state PDA instead of the authority PDA.
     let vs = rng.addr();
     put(&mut w.base, vs, TOKEN_ID, token_bytes(&w.mint, &w.state, 0, None, 1, None));
-    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, vs), vec![0])]), None, "vault owned by state PDA");
+    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, vs), w.init_data())]), None, "vault owned by state PDA");
 
     // Non-canonical states and wrong system program.
-    expect_rej(w.base_send(&[vix(init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), vec![0])]), Some(InvalidSeeds), "state of other mint");
+    expect_rej(w.base_send(&[vix(init_metas(payer, state_of(&w.mint_b).0, w.mint, w.vault), w.init_data())]), Some(InvalidSeeds), "state of other mint");
     let mut metas = init_metas(payer, w.state, w.mint, w.vault);
     metas[4] = r(MEMO_ID);
-    expect_rej(w.base_send(&[vix(metas, vec![0])]), None, "fake system program");
+    expect_rej(w.base_send(&[vix(metas, w.init_data())]), None, "fake system program");
     // Duplicates.
-    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.state), vec![0])]), Some(InvalidAccountData), "vault = state");
-    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.vault, w.vault), vec![0])]), Some(InvalidAccountData), "mint = vault");
+    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.state), w.init_data())]), Some(InvalidAccountData), "vault = state");
+    expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.vault, w.vault), w.init_data())]), Some(InvalidAccountData), "mint = vault");
     // Missing accounts / bad data.
     let mut metas = init_metas(payer, w.state, w.mint, w.vault);
     metas.truncate(4);
-    expect_rej(w.base_send(&[vix(metas, vec![0])]), Some(NotEnoughAccountKeys), "missing system program");
+    expect_rej(w.base_send(&[vix(metas, w.init_data())]), Some(NotEnoughAccountKeys), "missing system program");
     expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.vault), vec![])]), Some(InvalidInstructionData), "empty data");
     expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.vault), vec![7])]), Some(InvalidInstructionData), "unknown opcode 7");
     expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.vault), vec![0xff])]), Some(InvalidInstructionData), "unknown opcode 255");
+    // Validator argument: short data and the all-zero key.
+    for len in [1usize, 2, 17, 32] {
+        let mut d = w.init_data();
+        d.truncate(len);
+        expect_rej(w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.vault), d)]), Some(InvalidInstructionData), &format!("init data {len} bytes"));
+    }
+    expect_rej(
+        w.base_send(&[vix(init_metas(payer, w.state, w.mint, w.vault), init_data(&Address::default()))]),
+        Some(InvalidArgument),
+        "init zero validator",
+    );
     // Non-signer payer.
     let mut metas = init_metas(payer, w.state, w.mint, w.vault);
     metas[0].is_signer = false;
     let other = funded(&mut w.base);
-    expect_rej(attempt(&mut w.base, &other, &[vix(metas, vec![0])], None), None, "non-signer payer");
+    let data = w.init_data();
+    expect_rej(attempt(&mut w.base, &other, &[vix(metas, data)], None), None, "non-signer payer");
     w.check(&m, "after hostile inits");
 }
 
@@ -1335,7 +1402,7 @@ fn deposit_hostile_cases() {
     let (ab, _) = auth_of(&sb);
     let vb = Address::new_from_array([0xb7; 32]);
     put(&mut w.base, vb, TOKEN_ID, token_bytes(&w.mint_b, &ab, 0, None, 1, None));
-    expect_ok(w.base_send(&[vix(init_metas(w.relayer.pubkey(), sb, w.mint_b, vb), vec![0])]), "init vault B");
+    expect_ok(w.base_send(&[vix(init_metas(w.relayer.pubkey(), sb, w.mint_b, vb), w.init_data())]), "init vault B");
     let mut metas = w.deposit_metas(u0, t0);
     metas[1] = wr(sb);
     expect_rej(w.base_send(&[vix(metas, amt_data(1, 0, 5))]), Some(InvalidAccountData), "deposit mint-A tokens into state B");
@@ -1407,7 +1474,7 @@ fn withdraw_hostile_cases() {
     let (ab, _) = auth_of(&sb);
     let vb = Address::new_from_array([0xb7; 32]);
     put(&mut w.base, vb, TOKEN_ID, token_bytes(&w.mint_b, &ab, 0, None, 1, None));
-    expect_ok(w.base_send(&[vix(init_metas(w.relayer.pubkey(), sb, w.mint_b, vb), vec![0])]), "init vault B");
+    expect_ok(w.base_send(&[vix(init_metas(w.relayer.pubkey(), sb, w.mint_b, vb), w.init_data())]), "init vault B");
     let thief = w.users[2];
     let dep = vix(
         vec![s(thief), wr(sb), wr(w.user_tok_b[2]), wr(vb), r(w.mint_b), r(TOKEN_ID)],
@@ -1501,7 +1568,7 @@ fn delegated_state_blocks_custody_on_base_and_er() {
     let (mut w, mut m) = funded_world(15);
     let payer = w.base_payers[0].insecure_clone();
     // Any signing payer may delegate.
-    expect_ok(attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, w.validator.pubkey())], None), "delegate");
+    expect_ok(attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, &[])], None), "delegate");
     m.delegated = true;
     m.delegator = payer.pubkey();
     clone_account(&w.base, &mut w.er, &w.state, &VAULT_ID);
@@ -1513,7 +1580,7 @@ fn delegated_state_blocks_custody_on_base_and_er() {
     expect_rej(w.base_send(&[vix(w.withdraw_metas(u0, t0), amt_data(2, 0, 5))]), Some(IllegalOwner), "base withdraw while delegated");
     expect_rej(w.base_send(&[vix(w.transfer_metas(u0), transfer_data(0, 1, 5))]), Some(IllegalOwner), "base transfer while delegated");
     expect_rej(w.init(), None, "init while delegated");
-    expect_rej(attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, w.validator.pubkey())], None), None, "delegate twice");
+    expect_rej(attempt(&mut w.base, &payer, &[delegate_ix(payer.pubkey(), w.state, &[])], None), None, "delegate twice");
     w.check(&m, "base hostile while delegated");
 
     // ER: custody ops with writable vault are stopped by the ER; with read-only token accounts the
@@ -1605,51 +1672,85 @@ fn delegate_requires_signer_and_canonical_accounts() {
     let (mut w, m) = funded_world(17);
     let payer = w.base_payers[0].insecure_clone();
     // Non-signer payer (fee payer is someone else).
-    let mut ix = delegate_ix(payer.pubkey(), w.state, w.validator.pubkey());
+    let mut ix = delegate_ix(payer.pubkey(), w.state, &[]);
     ix.accounts[0].is_signer = false;
     expect_rej(w.base_send(&[ix]), None, "delegate non-signer payer");
     // Wrong buffer.
-    let mut ix = delegate_ix(payer.pubkey(), w.state, w.validator.pubkey());
+    let mut ix = delegate_ix(payer.pubkey(), w.state, &[]);
     ix.accounts[3] = wr(Address::new_from_array([0xaa; 32]));
     expect_rej(attempt(&mut w.base, &payer, &[ix], None), None, "delegate wrong buffer");
     // Delegating the vault token account or the authority instead of the state.
     for target in [w.vault, w.auth] {
-        let ix = delegate_ix(payer.pubkey(), target, w.validator.pubkey());
+        let ix = delegate_ix(payer.pubkey(), target, &[]);
         expect_rej(attempt(&mut w.base, &payer, &[ix], None), None, "delegate non-state account");
     }
     // State read-only.
-    let mut ix = delegate_ix(payer.pubkey(), w.state, w.validator.pubkey());
+    let mut ix = delegate_ix(payer.pubkey(), w.state, &[]);
     ix.accounts[1].is_writable = false;
     expect_rej(attempt(&mut w.base, &payer, &[ix], None), None, "delegate read-only state");
     // Fake delegation program.
-    let mut ix = delegate_ix(payer.pubkey(), w.state, w.validator.pubkey());
+    let mut ix = delegate_ix(payer.pubkey(), w.state, &[]);
     ix.accounts[7] = r(MEMO_ID);
     expect_rej(attempt(&mut w.base, &payer, &[ix], None), None, "delegate fake dlp");
     w.check(&m, "end");
     assert_eq!(w.base.get_account(&w.vault).unwrap().owner, TOKEN_ID, "vault never delegated");
 }
 
-/// Design-level finding (documented trust model, not a spec violation): any signing payer may
-/// delegate the shared state to a validator of its choice, including one that will never commit or
-/// undelegate. Every user's deposits are then frozen on the base layer.
+/// Pinned validator (spec'd counterpart of the earlier fund-lock finding): any signing payer may
+/// still delegate, and may append bytes naming another validator, but the delegation record always
+/// names the validator stored at Init. Another validator cannot settle; the stored one can, and
+/// users withdraw afterwards.
 #[test]
-fn any_payer_can_freeze_all_withdrawals_by_delegating_to_an_unreachable_validator() {
-    let (mut w, m) = funded_world(18);
+fn any_payer_delegates_but_only_to_the_stored_validator() {
+    let (mut w, mut m) = funded_world(18);
     let griefer = w.base_payers[2].insecure_clone();
-    let nobody = Address::new_from_array([0xee; 32]);
-    let res = attempt(&mut w.base, &griefer, &[delegate_ix(griefer.pubkey(), w.state, nobody)], None);
-    expect_ok(res, "griefer delegates to an unreachable validator");
-    assert_eq!(w.base.get_account(&w.state).unwrap().owner, DLP_ID);
-    // The honest validator cannot settle it.
-    let acc = w.base.get_account(&w.state).unwrap();
-    let res = w.validator.settle(&mut w.base, &w.state, &VAULT_ID, acc.data.clone(), acc.lamports, 1, true, &griefer.pubkey());
-    assert!(res.is_err(), "honest validator settled a state delegated to another validator");
-    // Every depositor is locked out.
-    for i in 0..w.users.len() {
-        let ix = vix(w.withdraw_metas(w.users[i], w.user_tok[i]), amt_data(2, i as u8, 100));
-        expect_rej(w.base_send(&[ix]), Some(InstructionError::IllegalOwner), "withdraw after griefing delegate");
+    let rogue = Validator::new(&mut w.base);
+    for (name, trailing) in [
+        ("no trailing bytes", vec![]),
+        ("old format naming a rogue validator", pick_validator(&rogue.pubkey())),
+        ("old format naming an unreachable key", pick_validator(&Address::new_from_array([0xee; 32]))),
+        ("junk trailing bytes", vec![0xab; 64]),
+    ] {
+        let res = attempt(&mut w.base, &griefer, &[delegate_ix(griefer.pubkey(), w.state, &trailing)], None);
+        expect_ok(res, &format!("delegate ({name})"));
+        m.delegated = true;
+        assert_eq!(record_validator(&w.base, &w.state), w.validator.pubkey(), "{name}: record names the stored validator");
+        w.check(&m, name);
+
+        // A different validator (with its own fees vault) cannot settle.
+        let acc = w.base.get_account(&w.state).unwrap();
+        let mut forged = acc.data.clone();
+        forged[72..104].copy_from_slice(rogue.pubkey().as_ref());
+        forged[104..112].copy_from_slice(&1_000_000u64.to_le_bytes());
+        let res = rogue.settle(&mut w.base, &w.state, &VAULT_ID, forged.clone(), acc.lamports, 1, false, &griefer.pubkey());
+        assert!(res.is_err(), "{name}: rogue validator committed");
+        let res = rogue.settle(&mut w.base, &w.state, &VAULT_ID, forged, acc.lamports, 1, true, &griefer.pubkey());
+        assert!(res.is_err(), "{name}: rogue validator undelegated");
+        w.check(&m, &format!("{name}: after rogue settle"));
+        for i in 0..w.users.len() {
+            let ix = vix(w.withdraw_metas(w.users[i], w.user_tok[i]), amt_data(2, i as u8, 1));
+            expect_rej(w.base_send(&[ix]), Some(InstructionError::IllegalOwner), "withdraw while delegated");
+        }
+
+        // The stored validator settles through the ER and the state comes back unchanged.
+        clone_account(&w.base, &mut w.er, &w.state, &VAULT_ID);
+        let er_payer = w.er_payers[0].insecure_clone();
+        expect_ok(w.er_send(&er_payer, &[commit_ix(er_payer.pubkey(), w.state, true)]), "commit+undelegate");
+        let er_acc = w.er.get_account(&w.state).unwrap();
+        let res = w.validator.settle(&mut w.base, &w.state, &VAULT_ID, er_acc.data.clone(), er_acc.lamports, 1, true, &griefer.pubkey());
+        if let Err(f) = &res {
+            panic!("{name}: stored validator settle failed {:?}\n{}", f.err, f.meta.logs.join("\n"));
+        }
+        m.delegated = false;
+        w.check(&m, &format!("{name}: undelegated"));
     }
-    let mut m = m;
-    m.delegated = true;
-    w.check(&m, "frozen");
+    // Users withdraw afterwards.
+    for i in 0..w.users.len() {
+        let (u, t) = (w.users[i], w.user_tok[i]);
+        expect_ok(w.base_send(&[vix(w.withdraw_metas(u, t), amt_data(2, i as u8, 100))]), "withdraw after undelegate");
+        m.base[i].1 = 0;
+        *m.tokens.get_mut(&t).unwrap() += 100;
+        *m.tokens.get_mut(&w.vault).unwrap() -= 100;
+        w.check(&m, "after withdraw");
+    }
 }
