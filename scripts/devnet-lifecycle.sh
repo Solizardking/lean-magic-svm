@@ -3,7 +3,7 @@
 # runs with DEVNET_CONFIRM=yes; neither CI nor verify-all runs it.
 #
 #  1. build build/vault.so (certified) and take its sha256
-#  2. create devnet/vault-program-keypair.json (new program id) and deploy it
+#  2. create build/devnet/vault-program-keypair.json (new program id) and deploy it
 #  3. dump the deployed program; its bytes must equal the local build (trailing zeros allowed)
 #  4. create a 0-decimal test mint, the payer's ATA with 1001 tokens, and the vault token account
 #     owned by the vault authority PDA ["auth", ["state", mint, validator]]
@@ -32,7 +32,7 @@ rpc=${RPC_URL:-https://api.devnet.solana.com}
 er_rpc=${ER_RPC_URL:-https://devnet-as.magicblock.app}
 validator=${VALIDATOR:-MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57}
 sol=(--url "$rpc" --keypair "$payer")
-out=devnet
+out=build/devnet   # gitignored
 mkdir -p "$out"
 
 pnpm -C ts install --frozen-lockfile
