@@ -34,7 +34,7 @@ rev = "<full commit sha>"
 
 **2. Write the entrypoint.** Call `tryHandleUndelegate` first, then dispatch your own opcodes.
 Import the narrow modules, never `LeanSVM` or `MagicSVM` as a whole (the compiler and the
-proofs are large). This compiles CERTIFIED (17 KB):
+proofs are large). This compiles CERTIFIED (about 17 KB):
 
 ```lean
 import LeanSVM.Runtime
@@ -163,7 +163,8 @@ The same as `ephemeral-rollups-sdk` (pinocchio). MagicSVM adds no app policy:
 - Lean-only checks, not extra policy: Lean CPIs go to whichever program account is passed, so
   MagicSVM checks the delegation, Magic, Magic-context and System program ids where Rust
   hard-codes them. It also rejects duplicate account entries and the same `AccountView` passed
-  twice to `commitN` / `commitAndUndelegateN` (Rust deduplicates).
+  twice to `commitN` / `commitAndUndelegateN`, including as the payer or Magic context (Rust
+  deduplicates).
 - Known divergence: the callback takes 1–3 seeds (Rust: up to 16).
 - No authority gating: any signer may delegate, commit or commit + undelegate. Programs add their
   own gates if they need them.
@@ -176,30 +177,31 @@ a mint's vault by initializing it first.
 
 | Program | ELF | Certified |
 | --- | ---: | --- |
-| `build/counter.so` | 36,864 B | yes (compat) |
-| `build/vault.so` | 28,944 B | yes (compat) |
+| `build/counter.so` | 37,112 B | yes (compat) |
+| `build/vault.so` | 29,592 B | yes (compat) |
 
 Compute units per instruction, from `cargo test --manifest-path harness/Cargo.toml --test
 cu_report -- --nocapture`. Whole top-level instruction, CPIs included. ER rows use the mock
 Magic program (150 CU), so real ER commits cost more. The callback row is the program's own
-share of the delegation program's `Undelegate`.
+share of the delegation program's `Undelegate`. Vault Init, Delegate and the callback derive PDAs
+from random test keys, so they vary by about 1,500 CU per extra bump attempt between runs.
 
 | Program | Instruction | Layer | CU |
 | --- | --- | --- | ---: |
 | Counter | Init (2 seeds) | base | 7,205 |
 | Counter | Increment | base / ER | 93 |
 | Counter | Delegate (2 seeds) | base | 38,156 |
-| Counter | Commit (1 account) | ER | 1,542 |
-| Counter | CommitAndUndelegate (1 account) | ER | 1,541 |
+| Counter | Commit (1 account) | ER | 1,554 |
+| Counter | CommitAndUndelegate (1 account) | ER | 1,553 |
 | Counter | Undelegate callback (2 seeds) | base | 17,032 |
-| Vault | Init | base | 10,475 |
-| Vault | Deposit | base | 1,675–1,680 |
-| Vault | Withdraw | base | 1,730 |
+| Vault | Init | base | 11,975 |
+| Vault | Deposit | base | 1,700–1,705 |
+| Vault | Withdraw | base | 1,755 |
 | Vault | Transfer | base / ER | 207 |
-| Vault | Delegate (3 seeds) | base | 29,741 |
-| Vault | Commit | ER | 1,530 |
-| Vault | CommitAndUndelegate | ER | 1,530 |
-| Vault | Undelegate callback (3 seeds) | base | 12,550 |
+| Vault | Delegate (3 seeds) | base | 25,241 |
+| Vault | Commit | ER | 1,542 |
+| Vault | CommitAndUndelegate | ER | 1,542 |
+| Vault | Undelegate callback (3 seeds) | base | 6,550 |
 
 ## Verify
 
@@ -288,7 +290,8 @@ Fixed:
 | --- | --- | --- |
 | High | Vault state was `["state", mint]`: whoever ran Init first chose the trusted validator for every depositor of that mint, and a dishonest one could commit a ledger that also rewrote the stored validator. | State is `["state", mint, validator]`; each validator has its own vault per mint and the validator can never change. Tests: other-validator state rejected at Init; two vaults for one mint. |
 | Medium | Harness `send_er` let any signer write a non-delegated account; the real engine exempts only the fee payer. | `send_er` matches the engine; new test with signer-marked token accounts on the ER. |
-| Low | `commit2/3`, `commitAndUndelegate2/3` accepted the same `AccountView` twice (duplicate intent indices). | Rejected with `InvalidArgument`; four theorems. |
+| Low | `commitN` / `commitAndUndelegateN` accepted the same `AccountView` twice, also as the payer or Magic context (wrong intent indices). | Rejected with `InvalidArgument`; four theorems for the committed-account pairs. |
+| Low | `vaultDeposit` / `vaultWithdrawSigned` read the vault balance without checking the account; a caller that skipped the stored-key check read garbage. | Both require an SPL Token-owned, 165-byte vault first. |
 | Low | Golden delegate check read a malformed validator as `None`. | Fails the check; `#guard` regression. |
 | Info | `CERTIFIED` did not say which certification mode. | `magic-build` prints `CERTIFIED (compat)`; trusted base documents it. |
 

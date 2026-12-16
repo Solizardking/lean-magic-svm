@@ -11,8 +11,8 @@
 
   Access rules equal the Rust SDK: `payer` must sign; ownership and delegation of the committed
   accounts are enforced by the Magic program. MagicSVM also rejects duplicate account entries,
-  the same `AccountView` passed twice to `commitN` / `commitAndUndelegateN` (`InvalidArgument`;
-  the Rust SDK deduplicates instead) and non-canonical Magic program / Magic context accounts.
+  the same `AccountView` passed twice to `commitN` / `commitAndUndelegateN`, including as the
+  payer or Magic context (`InvalidArgument`; the Rust SDK deduplicates instead) and non-canonical Magic program / Magic context accounts.
 -/
 import LeanSVM.Runtime
 import LeanSVM.Input
@@ -24,11 +24,13 @@ open LeanSVM.CPI
 
 namespace MagicSVM
 
-/-- Slot `i` of the intent bundle: meta + info for `accs[i]` and its index byte `2 + i`. -/
-@[inline] def intentAccount (accs n metas infos data o i : UInt64) : SolanaM Unit := do
+/-- Slot `i` of the intent bundle: meta + info for `accs[i]` and its index byte `2 + i`. The
+    account must not be the payer's or the Magic context's view. -/
+@[inline] def intentAccount (payer magicCtx accs n metas infos data o i : UInt64) : SolanaM Unit := do
   if i < n then
     let acc ← loadU64 accs (8 * i)
     AccountView.requireNonDup acc
+    SolanaM.require (acc != payer && acc != magicCtx) Err.invalidArgument
     writeMeta (metas + 32 + 16 * i) acc (← rawLoadU8 (acc + ABI.accIsWritableOffset))
       (← rawLoadU8 (acc + ABI.accIsSignerOffset))
     writeAccountInfo (infos + 112 + 56 * i) acc
@@ -68,9 +70,9 @@ namespace MagicSVM
       pure 5
   storeU32 data o 0 -- CommitTypeArgs::Standalone
   storeU64 data (o + 4) n
-  intentAccount accs n metas infos data o 0
-  intentAccount accs n metas infos data o 1
-  intentAccount accs n metas infos data o 2
+  intentAccount payer magicCtx accs n metas infos data o 0
+  intentAccount payer magicCtx accs n metas infos data o 1
+  intentAccount payer magicCtx accs n metas infos data o 2
   let o := o + 12 + n
   let o : UInt64 ←
     if undelegate then

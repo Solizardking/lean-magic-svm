@@ -9,8 +9,9 @@
   user signs) and `vaultWithdrawSigned` (the PDA `[tag (4 bytes), keySeed (32 bytes), bump]` signs).
   Neither helper validates the vault or the mint: on every call the caller must require the
   passed vault and mint keys to equal the stored ones (and pass the stored decimals).
-  Both re-read the vault after the CPI and require its balance to have moved by exactly `amount`,
-  so a self-transfer (source or destination = the vault) fails instead of moving nothing.
+  Both require the vault to be an SPL Token account (owner and 165-byte length) before reading
+  its balance, and re-read it after the CPI: its balance must have moved by exactly `amount`, so
+  a self-transfer (source or destination = the vault) fails instead of moving nothing.
 
   SPL Token account layout (165 bytes): mint @0, owner @32, amount u64 @64, delegate
   `COption<Pubkey>` @72 (u32 tag), state u8 @108 (1 = initialized, 2 = frozen), is_native @109,
@@ -67,11 +68,17 @@ abbrev mintOffInitialized  : UInt64 := 45
 @[inline] def tokenAmount (acc : AccountView) : SolanaM UInt64 :=
   loadU64 (AccountView.dataPtr acc) accOffAmount
 
+/-- `acc` is owned by SPL Token and 165 bytes long, so `tokenAmount` reads a real balance. -/
+@[inline] def requireTokenAccountShape (acc : AccountView) : SolanaM Unit := do
+  SolanaM.require (← isSplTokenKey (AccountView.ownerPtr acc)) Err.illegalOwner
+  SolanaM.require ((← AccountView.dataLen acc) == TOKEN_ACCOUNT_LEN) Err.invalidAccountData
+
 /-- Move `amount` from `src` into `vault` with `TransferChecked`, signed by `user` (the owner or
     delegate of `src`). Requires the vault balance to grow by exactly `amount`. -/
 @[noinline] def vaultDeposit (tokenProg src mint vault user : AccountView) (amount : UInt64)
     (decimals : UInt8) : SolanaM Unit := do
   checkTokenProg tokenProg
+  requireTokenAccountShape vault
   let expected ← checkedAdd64 (← tokenAmount vault) amount
   tokenTransferChecked tokenProg src mint vault user amount decimals
   SolanaM.require ((← tokenAmount vault) == expected) Err.invalidAccountData
@@ -81,6 +88,7 @@ abbrev mintOffInitialized  : UInt64 := 45
 @[noinline] def vaultWithdrawSigned (tokenProg vault mint dst vaultAuth : AccountView) (amount : UInt64)
     (decimals : UInt8) (tag : UInt32) (keySeedPtr : Ptr) (bump : UInt8) : SolanaM Unit := do
   checkTokenProg tokenProg
+  requireTokenAccountShape vault
   let expected ← checkedSub64 (← tokenAmount vault) amount Err.insufficientFunds
   tokenTransferCheckedSigned tokenProg vault mint dst vaultAuth amount decimals tag keySeedPtr bump
   SolanaM.require ((← tokenAmount vault) == expected) Err.invalidAccountData
