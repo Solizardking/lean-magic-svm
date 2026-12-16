@@ -200,7 +200,7 @@ variable [ClobConfig]
   delegate2 a progId seeds 4 (seeds + 8) 32 bump marketSize 0xFFFFFFFF valPtr
 
 /-- `op = 5` / `op = 6` (ER): commit, or commit and undelegate, the market. Any signing payer.
-    Accounts `[payer(S), market(W), magic_program, magic_context(W)]`, data `[5]` / `[6]`. -/
+    Accounts `[payer(W,S), market(W), magic_program, magic_context(W)]`, data `[5]` / `[6]`. -/
 @[noinline] def processCommit (payer market magicProg magicCtx : AccountView) (progId : Ptr)
     (undelegate : Bool) : SolanaM Unit := do
   AccountView.requireNonDup market

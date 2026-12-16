@@ -8,6 +8,8 @@
 //! - [`Validator`]: plays the ER validator on the base layer with the real delegation program
 //!   (`CommitState` + `Finalize` + `Undelegate`, which CPIs the program's undelegate callback).
 //! - [`counter`]: instruction builders for `MagicExamples.Counter` (`build/counter.so`).
+//! - [`clob`]: builders, market decoder and invariant checks for `MagicExamples.Clob`
+//!   (`build/clob-default.so`, `build/clob-large.so`).
 //! - [`oracle`]: reference encodings built from the Rust API crates
 //!   (`magicblock-delegation-program-api`, `magicblock-magic-program-api`).
 
@@ -26,6 +28,8 @@ use solana_program_runtime::declare_process_instruction;
 use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
+
+pub mod clob;
 
 pub use dlp_api;
 pub use magicblock_magic_program_api as magic_api;
@@ -52,8 +56,8 @@ pub fn program_bytes(rel: &str) -> Vec<u8> {
     let path = repo_path(rel);
     std::fs::read(&path).unwrap_or_else(|e| {
         panic!(
-            "{}: {e}. Build it first: lake exe magic-build MagicExamples.Counter \
-             MagicExamples.Counter.entrypoint build/counter.so",
+            "{}: {e}. Build it first, e.g. lake exe magic-build MagicExamples.Counter \
+             MagicExamples.Counter.entrypoint build/counter.so (see README)",
             path.display()
         )
     })
@@ -65,10 +69,15 @@ pub fn pda(seeds: &[&[u8]], program: &Address) -> (Address, u8) {
 
 /// Base layer: real delegation program + the counter program.
 pub fn base_layer() -> LiteSVM {
+    base_layer_for(&COUNTER_ID, "build/counter.so")
+}
+
+/// Base layer: real delegation program + the program at `program_so` (repo-relative) as `program_id`.
+pub fn base_layer_for(program_id: &Address, program_so: &str) -> LiteSVM {
     let mut svm = LiteSVM::new().with_sigverify(false);
     svm.add_program(DLP_ID, &std::fs::read(repo_path("harness/fixtures/dlp.so")).unwrap())
         .unwrap();
-    svm.add_program(COUNTER_ID, &program_bytes("build/counter.so")).unwrap();
+    svm.add_program(*program_id, &program_bytes(program_so)).unwrap();
     // Protocol fees vault the delegation program pays undelegation fees into.
     let fees_vault = dlp_api::pda::fees_vault_pda();
     let rent = svm.minimum_balance_for_rent_exemption(0);
@@ -79,8 +88,13 @@ pub fn base_layer() -> LiteSVM {
 
 /// ER simulation: the counter program + mock Magic program + Magic context account.
 pub fn er_layer() -> LiteSVM {
+    er_layer_for(&COUNTER_ID, "build/counter.so")
+}
+
+/// ER simulation: the program under test + mock Magic program + Magic context account.
+pub fn er_layer_for(program_id: &Address, program_so: &str) -> LiteSVM {
     let mut svm = LiteSVM::new().with_sigverify(false);
-    svm.add_program(COUNTER_ID, &program_bytes("build/counter.so")).unwrap();
+    svm.add_program(*program_id, &program_bytes(program_so)).unwrap();
     svm.add_builtin(MAGIC_ID, MockMagic::register);
     svm.set_account(
         MAGIC_CONTEXT_ID,

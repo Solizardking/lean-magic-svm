@@ -19,8 +19,8 @@
   | 4  | Delegate            | payer(W,S), market(W), owner_program, buffer(W),                 | [4, has_validator u8, validator 32B?]  |
   |    |                     | delegation_record(W), delegation_metadata(W), system_program,    |                                        |
   |    |                     | delegation_program                                               |                                        |
-  | 5  | Commit              | payer(S), market(W), magic_program, magic_context(W)             | [5]                                    |
-  | 6  | CommitAndUndelegate | payer(S), market(W), magic_program, magic_context(W)             | [6]                                    |
+  | 5  | Commit              | payer(W,S), market(W), magic_program, magic_context(W)           | [5]                                    |
+  | 6  | CommitAndUndelegate | payer(W,S), market(W), magic_program, magic_context(W)           | [6]                                    |
   | —  | Undelegate callback | market(W), buffer(S), payer(W,S), system_program                 | UNDELEGATE_DISC ++ borsh(seeds)        |
 
   `ts/README.md` is the full client contract (errors, layout JSON).
