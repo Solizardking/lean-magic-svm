@@ -1,12 +1,11 @@
 /**
- * `@solana/kit` adapter: kit instructions, PDA derivation, market fetching and ER-aware sending.
+ * `@solana/kit` adapter: kit instructions, MagicSVM PDA derivation and ER-aware sending.
  * Import from `@magicblock-labs/lean-magic-svm/kit`; the core entry has no runtime dependencies.
  */
 import {
   AccountRole,
   type Address,
   type FullySignedTransaction,
-  type GetAccountInfoApi,
   type Instruction,
   type ProgramDerivedAddress,
   type Rpc,
@@ -14,22 +13,23 @@ import {
   type Signature,
   type Transaction,
   address,
-  fetchEncodedAccount,
   getBase64EncodedWireTransaction,
   getProgramDerivedAddress,
 } from "@solana/kit";
 import type { AddressInput } from "./bytes.js";
-import { type ClobInstruction, type ClobLayout, type Market, decodeMarket, delegate, initMarket, marketSeeds } from "./clob.js";
 import {
+  type AccountMeta,
   DELEGATION_PROGRAM,
+  type MagicInstruction,
+  SYSTEM_PROGRAM,
   bufferSeeds,
   delegationMetadataSeeds,
   delegationRecordSeeds,
   undelegateBufferSeeds,
 } from "./magic.js";
 
-/** Convert a core instruction (any builder in the root entry) to a kit `Instruction`. */
-export function toKitInstruction(ix: ClobInstruction): Instruction {
+/** Convert a framework-neutral instruction to a kit `Instruction`. */
+export function toKitInstruction(ix: MagicInstruction): Instruction {
   return {
     programAddress: address(ix.programAddress),
     accounts: ix.accounts.map((a) => ({
@@ -42,12 +42,9 @@ export function toKitInstruction(ix: ClobInstruction): Instruction {
   };
 }
 
-const pda = (programAddress: string, seeds: Uint8Array[]) =>
+const pda = (programAddress: string, seeds: Uint8Array[]): Promise<ProgramDerivedAddress> =>
   getProgramDerivedAddress({ programAddress: address(programAddress), seeds });
 
-/** Market PDA `[tag, authority]` under the CLOB program. */
-export const findMarketPda = (programId: Address, layout: ClobLayout, authority: AddressInput): Promise<ProgramDerivedAddress> =>
-  pda(programId, marketSeeds(layout, authority));
 /** Delegate buffer `["buffer", pda]` under the owner program. */
 export const findBufferPda = (programId: Address, delegated: AddressInput) => pda(programId, bufferSeeds(delegated));
 export const findDelegationRecordPda = (delegated: AddressInput) => pda(DELEGATION_PROGRAM, delegationRecordSeeds(delegated));
@@ -55,29 +52,22 @@ export const findDelegationMetadataPda = (delegated: AddressInput) => pda(DELEGA
 /** Undelegate buffer `["undelegate-buffer", pda]` under the delegation program (signs the callback). */
 export const findUndelegateBufferPda = (delegated: AddressInput) => pda(DELEGATION_PROGRAM, undelegateBufferSeeds(delegated));
 
-/** `initMarket` with the market PDA and canonical bump derived from `payer` (the authority). */
-export async function getInitMarketInstruction(a: { programId: Address; layout: ClobLayout; payer: Address }): Promise<Instruction> {
-  const [market, bump] = await findMarketPda(a.programId, a.layout, a.payer);
-  return toKitInstruction(initMarket({ programId: a.programId, payer: a.payer, market, bump }));
-}
-
-/** `delegate` with the buffer and delegation record / metadata PDAs derived. */
-export async function getDelegateInstruction(a: {
-  programId: Address; payer: Address; market: Address; validator?: Address | null;
-}): Promise<Instruction> {
-  const [[buffer], [delegationRecord], [delegationMetadata]] = await Promise.all([
-    findBufferPda(a.programId, a.market),
-    findDelegationRecordPda(a.market),
-    findDelegationMetadataPda(a.market),
+/**
+ * The eight accounts `MagicSVM.DelegateAccounts.parse` reads, in order: payer (S, W),
+ * delegated PDA (W), owner program, buffer (W), delegation record (W), delegation metadata (W),
+ * System program, delegation program. Put them in a program's delegate instruction.
+ */
+export async function getDelegateAccounts(a: { programId: Address; payer: Address; delegated: Address }): Promise<AccountMeta[]> {
+  const [[buffer], [record], [metadata]] = await Promise.all([
+    findBufferPda(a.programId, a.delegated),
+    findDelegationRecordPda(a.delegated),
+    findDelegationMetadataPda(a.delegated),
   ]);
-  return toKitInstruction(delegate({ ...a, buffer, delegationRecord, delegationMetadata }));
-}
-
-/** Fetch and decode a market. Use the ER RPC while the market is delegated. */
-export async function fetchMarket(rpc: Rpc<GetAccountInfoApi>, layout: ClobLayout, market: Address): Promise<Market> {
-  const account = await fetchEncodedAccount(rpc, market, { commitment: "confirmed" });
-  if (!account.exists) throw new Error(`market ${market} not found`);
-  return decodeMarket(layout, account.data);
+  const meta = (addr: string, isWritable: boolean, isSigner = false): AccountMeta => ({ address: addr, isSigner, isWritable });
+  return [
+    meta(a.payer, true, true), meta(a.delegated, true), meta(a.programId, false), meta(buffer, true),
+    meta(record, true), meta(metadata, true), meta(SYSTEM_PROGRAM, false), meta(DELEGATION_PROGRAM, false),
+  ];
 }
 
 /**

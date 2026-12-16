@@ -1,5 +1,5 @@
 /**
- * Generic MagicSVM wire encoders (any ER program, not just the CLOB). These mirror
+ * Generic MagicSVM wire encoders for any ER program built on MagicSVM. These mirror
  * `MagicSVM/Wire.lean` and the golden vectors `vectors/{delegate,intent_bundle,undelegate_callback}.json`.
  */
 import { type AddressInput, addressBytes, borshSeeds, concatBytes, u32, u64, u8 } from "./bytes.js";
@@ -8,6 +8,19 @@ export const SYSTEM_PROGRAM = "11111111111111111111111111111111";
 export const DELEGATION_PROGRAM = "DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh";
 export const MAGIC_PROGRAM = "Magic11111111111111111111111111111111111111";
 export const MAGIC_CONTEXT = "MagicContext1111111111111111111111111111111";
+
+export interface AccountMeta {
+  address: string;
+  isSigner: boolean;
+  isWritable: boolean;
+}
+
+/** Framework-neutral instruction; `@solana/kit` users convert it with `toKitInstruction` from `./kit`. */
+export interface MagicInstruction {
+  programAddress: string;
+  accounts: AccountMeta[];
+  data: Uint8Array;
+}
 
 /** `u32::MAX`: no periodic commits. */
 export const NO_PERIODIC_COMMITS = 0xffff_ffff;

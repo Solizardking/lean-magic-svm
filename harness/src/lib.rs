@@ -8,8 +8,6 @@
 //! - [`Validator`]: plays the ER validator on the base layer with the real delegation program
 //!   (`CommitState` + `Finalize` + `Undelegate`, which CPIs the program's undelegate callback).
 //! - [`counter`]: instruction builders for `MagicExamples.Counter` (`build/counter.so`).
-//! - [`clob`]: builders, market decoder and invariant checks for `MagicExamples.Clob`
-//!   (`build/clob-default.so`, `build/clob-large.so`), with real SPL token vaults.
 //! - [`token`]: mints, token accounts and transfers on the real SPL Token program LiteSVM ships.
 //! - [`send_er`]: [`send`] plus the ER's rule that only delegated accounts are writable.
 //! - [`oracle`]: reference encodings built from the Rust API crates
@@ -32,7 +30,6 @@ use solana_program_runtime::solana_sbpf::program::BuiltinFunctionDefinition;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 
-pub mod clob;
 pub mod token;
 
 pub use dlp_api;
@@ -144,7 +141,7 @@ pub fn send(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], fake_signer
 }
 
 /// [`send`] on the ER simulation, enforcing what the real ER validator enforces before execution:
-/// every writable account must be delegated (`delegated`), a signer (fee payers and traders), or
+/// every writable account must be delegated (`delegated`), a signer (fee payers and users), or
 /// the Magic context. Anything else (for example a base-layer SPL vault) is rejected with
 /// `InvalidWritableAccount` and nothing runs.
 pub fn send_er(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], delegated: &[Address]) -> TxResult {

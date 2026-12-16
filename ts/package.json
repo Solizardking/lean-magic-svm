@@ -2,7 +2,7 @@
   "name": "@magicblock-labs/lean-magic-svm",
   "version": "0.1.0",
   "private": true,
-  "description": "Encoders, PDA helpers and a layout-driven market decoder for lean-magic-svm programs (MagicCLOB)",
+  "description": "Wire encoders, PDA helpers and an @solana/kit adapter for MagicSVM (lean-magic-svm) programs",
   "type": "module",
   "sideEffects": false,
   "exports": {
