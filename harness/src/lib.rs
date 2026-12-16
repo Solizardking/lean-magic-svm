@@ -76,12 +76,18 @@ pub fn base_layer() -> LiteSVM {
     base_layer_for(&COUNTER_ID, "build/counter.so")
 }
 
-/// Base layer: real delegation program + the program at `program_so` (repo-relative) as `program_id`.
+/// Base layer: real delegation program + the program at `program_so` (relative to this
+/// repository) as `program_id`.
 pub fn base_layer_for(program_id: &Address, program_so: &str) -> LiteSVM {
+    base_layer_with(program_id, &program_bytes(program_so))
+}
+
+/// Base layer: real delegation program + `program` (ELF bytes, e.g. your own `build/*.so`) as
+/// `program_id`. Use this from other repositories.
+pub fn base_layer_with(program_id: &Address, program: &[u8]) -> LiteSVM {
     let mut svm = LiteSVM::new().with_sigverify(false);
-    svm.add_program(DLP_ID, &std::fs::read(repo_path("harness/fixtures/dlp.so")).unwrap())
-        .unwrap();
-    svm.add_program(*program_id, &program_bytes(program_so)).unwrap();
+    svm.add_program(DLP_ID, include_bytes!("../fixtures/dlp.so")).unwrap();
+    svm.add_program(*program_id, program).unwrap();
     // Protocol fees vault the delegation program pays undelegation fees into.
     let fees_vault = dlp_api::pda::fees_vault_pda();
     let rent = svm.minimum_balance_for_rent_exemption(0);
@@ -95,10 +101,16 @@ pub fn er_layer() -> LiteSVM {
     er_layer_for(&COUNTER_ID, "build/counter.so")
 }
 
-/// ER simulation: the program under test + mock Magic program + Magic context account.
+/// ER simulation: the program at `program_so` (relative to this repository) + mock Magic
+/// program + Magic context account.
 pub fn er_layer_for(program_id: &Address, program_so: &str) -> LiteSVM {
+    er_layer_with(program_id, &program_bytes(program_so))
+}
+
+/// ER simulation: `program` (ELF bytes) as `program_id` + mock Magic program + Magic context.
+pub fn er_layer_with(program_id: &Address, program: &[u8]) -> LiteSVM {
     let mut svm = LiteSVM::new().with_sigverify(false);
-    svm.add_program(*program_id, &program_bytes(program_so)).unwrap();
+    svm.add_program(*program_id, program).unwrap();
     svm.add_builtin(MAGIC_ID, MockMagic::register);
     svm.set_account(
         MAGIC_CONTEXT_ID,
