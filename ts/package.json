@@ -1,0 +1,40 @@
+{
+  "name": "@magicblock-labs/lean-magic-svm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Encoders, PDA helpers and a layout-driven market decoder for lean-magic-svm programs (MagicCLOB)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./kit": {
+      "types": "./dist/kit.d.ts",
+      "import": "./dist/kit.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@solana/kit": "^8.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@solana/kit": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@solana/kit": "^8.6.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

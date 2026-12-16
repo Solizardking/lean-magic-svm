@@ -165,3 +165,16 @@ The delegation program's and Magic program's own errors pass through unchanged.
 - On the ER only delegated accounts are writable. Trade (ops 1-3) on the ER while the market is
   delegated. On the base layer those ops fail with `IllegalOwner` until undelegation completes.
 - Use an ER-aware sender and skip web3.js `serialize()` size checks.
+
+## Package (`@magicblock-labs/lean-magic-svm`, private)
+
+- Root entry (no runtime deps): `parseLayout`, `decodeMarket(layout, bytes)`, `sumBalances`,
+  `marketSeeds`, CLOB builders (`initMarket`, `registerDeposit`, `placeOrder`, `cancelOrder`,
+  `delegate`, `commit`, `commitAndUndelegate`) returning `{programAddress, accounts, data}`, and
+  generic MagicSVM encoders (`delegateInstructionData`, `scheduleIntentBundleData`,
+  `undelegateCallbackData`, PDA seed helpers). `u64` inputs take `bigint`; decoded `u64` fields are
+  `bigint` (JSON-stringify them as decimal strings to compare with `decoded`).
+- `./kit` (`@solana/kit` ^8 peer): `toKitInstruction`, `find*Pda`, `getInitMarketInstruction`,
+  `getDelegateInstruction`, `fetchMarket`, and `sendErTransaction`, which sends without kit's
+  1232-byte `SendableTransaction` check.
+- `pnpm -C ts typecheck && pnpm -C ts test` checks everything against `vectors/`.
