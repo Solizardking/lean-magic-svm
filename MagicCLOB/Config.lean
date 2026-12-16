@@ -17,11 +17,11 @@ namespace MagicSVM.Clob
 /-- Bounds every config must satisfy:
     - `maxTraders ≤ 255`: order records store the trader index in one byte;
     - `0 < maxOrdersPerTrader ≤ maxOrders`;
-    - the market (`128 + 64 * maxTraders + 40 * maxOrders` bytes) fits Solana's 10,240-byte
+    - the market (`256 + 64 * maxTraders + 40 * maxOrders` bytes) fits Solana's 10,240-byte
       per-instruction growth cap, which the undelegate callback needs to recreate it. -/
 abbrev ClobWF (maxTraders maxOrders maxOrdersPerTrader : UInt64) : Prop :=
   maxTraders.toNat ≤ 255 ∧ 0 < maxOrdersPerTrader.toNat ∧
-    maxOrdersPerTrader.toNat ≤ maxOrders.toNat ∧ 128 + 64 * maxTraders.toNat + 40 * maxOrders.toNat ≤ 10240
+    maxOrdersPerTrader.toNat ≤ maxOrders.toNat ∧ 256 + 64 * maxTraders.toNat + 40 * maxOrders.toNat ≤ 10240
 
 class ClobConfig where
   maxTraders : UInt64

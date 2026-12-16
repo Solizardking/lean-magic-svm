@@ -190,4 +190,106 @@ theorem commit_has_no_authority_gate (payer market magicProg magicCtx progId : U
   unfold processCommit
   rw [bind_ok (requireNonDup_ok hm.nonDup), bind_ok (checkMarket_ok hm)]
 
+/-- No duplicate entries among the six accounts deposit and withdraw share. -/
+structure TransferAccountsOk (trader market user vault mint tokenProg : UInt64) (s : SvmState) : Prop where
+  trader    : s.readU8 trader = ABI.nonDupMarker
+  market    : s.readU8 market = ABI.nonDupMarker
+  user      : s.readU8 user = ABI.nonDupMarker
+  vault     : s.readU8 vault = ABI.nonDupMarker
+  mint      : s.readU8 mint = ABI.nonDupMarker
+  tokenProg : s.readU8 tokenProg = ABI.nonDupMarker
+
+/-- `checkTransfer` on a market not owned by this program (for example delegated: owned by the
+    delegation program) fails with `IllegalOwner` before anything is written. -/
+theorem checkTransfer_rejects_wrong_owner (trader market user vault mint tokenProg progId ixPtr ixLen : UInt64)
+    (s : SvmState) (hlen : ixLen ≥ 10) (hnd : TransferAccountsOk trader market user vault mint tokenProg s)
+    (hsig : s.readU8 (trader + ABI.accIsSignerOffset) ≠ 0)
+    (hwrt : s.readU8 (market + ABI.accIsWritableOffset) ≠ 0)
+    (hne : s.readU64 (market + ABI.accOwnerOffset) ≠ s.readU64 progId ∨
+           s.readU64 (market + ABI.accOwnerOffset + 8) ≠ s.readU64 (progId + 8) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 16) ≠ s.readU64 (progId + 16) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 24) ≠ s.readU64 (progId + 24)) :
+    checkTransfer trader market user vault mint tokenProg progId ixPtr ixLen s = .err Err.illegalOwner s := by
+  unfold checkTransfer
+  rw [bind_ok (require_true s (decide_eq_true hlen)), bind_ok (requireNonDup_ok hnd.trader),
+    bind_ok (requireNonDup_ok hnd.market), bind_ok (requireNonDup_ok hnd.user),
+    bind_ok (requireNonDup_ok hnd.vault), bind_ok (requireNonDup_ok hnd.mint),
+    bind_ok (requireNonDup_ok hnd.tokenProg), bind_ok (isSigner_eq trader s),
+    bind_ok (require_true s (bne_iff_ne.mpr hsig))]
+  refine bind_err ?_
+  unfold checkMarket
+  rw [bind_ok (isWritable_eq market s), bind_ok (require_true s (bne_iff_ne.mpr hwrt)),
+    bind_ok (pubkeyEq_false (p1 := AccountView.ownerPtr market) hne)]
+  exact bind_err (require_false s rfl)
+
+/-- **THEOREM 30 (`deposit_rejects_delegated_market`)**: a deposit against a market this program
+    does not own (on the base layer while delegated) fails with `IllegalOwner`, state unchanged. -/
+theorem deposit_rejects_delegated_market (trader market src vault mint tokenProg progId ixPtr ixLen : UInt64)
+    (s : SvmState) (hlen : ixLen ≥ 10) (hnd : TransferAccountsOk trader market src vault mint tokenProg s)
+    (hsig : s.readU8 (trader + ABI.accIsSignerOffset) ≠ 0)
+    (hwrt : s.readU8 (market + ABI.accIsWritableOffset) ≠ 0)
+    (hne : s.readU64 (market + ABI.accOwnerOffset) ≠ s.readU64 progId ∨
+           s.readU64 (market + ABI.accOwnerOffset + 8) ≠ s.readU64 (progId + 8) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 16) ≠ s.readU64 (progId + 16) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 24) ≠ s.readU64 (progId + 24)) :
+    SolanaM.runEntry (processDeposit trader market src vault mint tokenProg progId ixPtr ixLen) s =
+      (Err.illegalOwner, s) := by
+  refine runEntry_of_err ?_ (by decide)
+  unfold processDeposit
+  exact bind_err (checkTransfer_rejects_wrong_owner _ _ _ _ _ _ _ _ _ s hlen hnd hsig hwrt hne)
+
+/-- **THEOREM 31 (`withdraw_rejects_delegated_market`)**: the same for withdrawals, so stale base
+    balances can never be withdrawn while the market is delegated. -/
+theorem withdraw_rejects_delegated_market
+    (trader market dst vault mint tokenProg vaultAuth progId ixPtr ixLen : UInt64)
+    (s : SvmState) (hlen : ixLen ≥ 10) (hnd : TransferAccountsOk trader market dst vault mint tokenProg s)
+    (hsig : s.readU8 (trader + ABI.accIsSignerOffset) ≠ 0)
+    (hwrt : s.readU8 (market + ABI.accIsWritableOffset) ≠ 0)
+    (hne : s.readU64 (market + ABI.accOwnerOffset) ≠ s.readU64 progId ∨
+           s.readU64 (market + ABI.accOwnerOffset + 8) ≠ s.readU64 (progId + 8) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 16) ≠ s.readU64 (progId + 16) ∨
+           s.readU64 (market + ABI.accOwnerOffset + 24) ≠ s.readU64 (progId + 24)) :
+    SolanaM.runEntry (processWithdraw trader market dst vault mint tokenProg vaultAuth progId ixPtr ixLen) s =
+      (Err.illegalOwner, s) := by
+  refine runEntry_of_err ?_ (by decide)
+  unfold processWithdraw
+  exact bind_err (checkTransfer_rejects_wrong_owner _ _ _ _ _ _ _ _ _ s hlen hnd hsig hwrt hne)
+
+/-- **THEOREM 32 (`deposit_rejects_zero_amount`)**: a zero-amount deposit fails with
+    `InvalidArgument` before anything is written, so it can never register a trader. -/
+theorem deposit_rejects_zero_amount (trader market src vault mint tokenProg progId ixPtr ixLen : UInt64)
+    (s : SvmState) (hlen : ixLen ≥ 10) (hnd : TransferAccountsOk trader market src vault mint tokenProg s)
+    (hsig : s.readU8 (trader + ABI.accIsSignerOffset) ≠ 0) (hm : MarketOk market progId s)
+    (hasset : s.readU8 (ixPtr + 1) ≤ ASSET_QUOTE) (hzero : s.readU64 (ixPtr + 2) = 0) :
+    SolanaM.runEntry (processDeposit trader market src vault mint tokenProg progId ixPtr ixLen) s =
+      (Err.invalidArgument, s) := by
+  refine runEntry_of_err ?_ (by decide)
+  unfold processDeposit
+  refine bind_err ?_
+  unfold checkTransfer
+  rw [bind_ok (require_true s (decide_eq_true hlen)), bind_ok (requireNonDup_ok hnd.trader),
+    bind_ok (requireNonDup_ok hnd.market), bind_ok (requireNonDup_ok hnd.user),
+    bind_ok (requireNonDup_ok hnd.vault), bind_ok (requireNonDup_ok hnd.mint),
+    bind_ok (requireNonDup_ok hnd.tokenProg), bind_ok (isSigner_eq trader s),
+    bind_ok (require_true s (bne_iff_ne.mpr hsig)), bind_ok (checkMarket_ok hm), bind_ok (loadU8_eq ..),
+    bind_ok (require_true s (decide_eq_true hasset)), bind_ok (loadU64_eq ..)]
+  exact bind_err (require_false s (by simp [hzero]))
+
+/-- **THEOREM 33 (`withdraw_rejects_non_signer`)**: only the trader itself can withdraw. -/
+theorem withdraw_rejects_non_signer (trader market dst vault mint tokenProg vaultAuth progId ixPtr ixLen : UInt64)
+    (s : SvmState) (hlen : ixLen ≥ 10) (hnd : TransferAccountsOk trader market dst vault mint tokenProg s)
+    (hnosig : s.readU8 (trader + ABI.accIsSignerOffset) = 0) :
+    SolanaM.runEntry (processWithdraw trader market dst vault mint tokenProg vaultAuth progId ixPtr ixLen) s =
+      (Err.missingRequiredSignature, s) := by
+  refine runEntry_of_err ?_ (by decide)
+  unfold processWithdraw
+  refine bind_err ?_
+  unfold checkTransfer
+  rw [bind_ok (require_true s (decide_eq_true hlen)), bind_ok (requireNonDup_ok hnd.trader),
+    bind_ok (requireNonDup_ok hnd.market), bind_ok (requireNonDup_ok hnd.user),
+    bind_ok (requireNonDup_ok hnd.vault), bind_ok (requireNonDup_ok hnd.mint),
+    bind_ok (requireNonDup_ok hnd.tokenProg), bind_ok (isSigner_eq trader s)]
+  simp only [hnosig, bne_self_eq_false]
+  exact bind_err (require_false s rfl)
+
 end MagicSVM.Clob.Proofs

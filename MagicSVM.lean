@@ -4,5 +4,6 @@ import MagicSVM.System
 import MagicSVM.Delegate
 import MagicSVM.Intent
 import MagicSVM.Undelegate
+import MagicSVM.Token
 import MagicSVM.Wire
 import MagicSVM.Proofs.Guard

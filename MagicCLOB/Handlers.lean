@@ -3,8 +3,10 @@
   One handler per instruction (see `MagicCLOB.Entrypoint` for the instruction table). Each is
   `@[noinline]` and exported, so a program can route them itself instead of using `dispatch`.
 
-  Access rules: the market authority alone credits ledger balances (`handleRegisterDeposit`).
-  Delegate, commit and commit+undelegate accept any signing payer, like ephemeral-rollups-sdk.
+  Access rules: ledger balances move only with real tokens. A trader credits itself with a signed
+  `Deposit` into the market's vault and debits itself with `Withdraw` (vault-signed transfer
+  out); both run on the base layer only. Delegate, commit and commit+undelegate accept any
+  signing payer, like ephemeral-rollups-sdk.
 -/
 import LeanSVM.Runtime
 import LeanSVM.Input
@@ -13,6 +15,7 @@ import MagicSVM.Seeds
 import MagicSVM.System
 import MagicSVM.Delegate
 import MagicSVM.Intent
+import MagicSVM.Token
 import MagicCLOB.Engine
 
 open LeanSVM
@@ -22,59 +25,113 @@ namespace MagicSVM.Clob
 
 variable [ClobConfig]
 
-/-- `op = 0`: create the market PDA `[tag, payer]` (payer becomes the authority).
-    Accounts `[payer(W,S), market(W), system_program]`, data `[0, bump u8]` (the canonical bump). -/
+/-- `op = 0`: create the market PDA `[tag, payer]` (payer becomes the authority) over two
+    pre-created vaults. Each vault must be a classic SPL token account of its mint owned by the
+    vault authority PDA `[VAULT_TAG, market]`, with no delegate and no close authority; the mints
+    must be distinct, initialized classic SPL Token mints. Stores mints, vault keys, decimals and
+    the canonical vault authority bump in the header.
+    Accounts `[payer(W,S), market(W), system_program, base_mint, quote_mint, base_vault,
+    quote_vault]`, data `[0, bump u8]` (the canonical market bump). -/
 @[noinline] def handleInitMarket (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
   SolanaM.require (ixLen >= 2) Err.invalidInstructionData
-  let payer   := a0
-  let market  ← AccountView.nextCursor payer
-  let sysProg ← AccountView.nextCursor market
+  let payer      := a0
+  let market     ← AccountView.nextCursor payer
+  let sysProg    ← AccountView.nextCursor market
+  let baseMint   ← AccountView.nextCursor sysProg
+  let quoteMint  ← AccountView.nextCursor baseMint
+  let baseVault  ← AccountView.nextCursor quoteMint
+  let quoteVault ← AccountView.nextCursor baseVault
+  -- Non-duplicate entries are distinct keys: in particular base vault ≠ quote vault.
   AccountView.requireNonDup payer
   AccountView.requireNonDup market
   AccountView.requireNonDup sysProg
+  AccountView.requireNonDup baseMint
+  AccountView.requireNonDup quoteMint
+  AccountView.requireNonDup baseVault
+  AccountView.requireNonDup quoteVault
   SolanaM.require (← AccountView.isSigner payer) Err.missingRequiredSignature
   SolanaM.require (← AccountView.isWritable market) Err.invalidAccountData
   checkSystemProg sysProg
   SolanaM.require ((← AccountView.dataLen market) == 0) Err.accountAlreadyInitialized
 
-  -- 4 tag + 1 canonical bump (+3), 32 outPda, 96 seed group
-  let buf ← stackAlloc 136
-  let outPda := buf + 8
-  let seeds  := buf + 40
+  -- 4 tag + market bump @4 + vault bump @5 (+2), 32 outPda, 96 seed group,
+  -- 4 vault tag (+4), 32 vault seeds, 32 vault authority
+  let buf ← stackAlloc 208
+  let outPda    := buf + 8
+  let seeds     := buf + 40
+  let vaultTag  := buf + 136
+  let vaultSeed := buf + 144
+  let vaultAuth := buf + 176
   storeU32 buf 0 TAG
   let _ ← Seeds.write2 seeds buf 4 (AccountView.keyPtr payer) 32
   SolanaM.require ((← tryFindProgramAddress seeds 2 progId outPda (buf + 4)) == 0) Err.invalidSeeds
   let canonBump ← loadU8 buf 4
   SolanaM.require ((← loadU8 ixPtr 1) == canonBump) Err.invalidSeeds
   SolanaM.require (← pubkeyEq outPda (AccountView.keyPtr market)) Err.invalidSeeds
+
+  storeU32 vaultTag 0 VAULT_TAG
+  let _ ← Seeds.write2 vaultSeed vaultTag 4 (AccountView.keyPtr market) 32
+  SolanaM.require ((← tryFindProgramAddress vaultSeed 2 progId vaultAuth (buf + 5)) == 0) Err.invalidSeeds
+  let vaultBump ← loadU8 buf 5
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr baseMint) (AccountView.keyPtr quoteMint))) Err.invalidArgument
+  let baseDecimals  ← Token.requireMint baseMint
+  let quoteDecimals ← Token.requireMint quoteMint
+  Token.requireTokenAccount baseVault (AccountView.keyPtr baseMint) vaultAuth
+  Token.requireTokenAccount quoteVault (AccountView.keyPtr quoteMint) vaultAuth
+
   -- Tolerates lamports pre-funded at the market address.
   createPdaWithSigners sysProg payer market marketSize progId (← Seeds.addBump seeds (buf + 4) 2)
 
+  let hdr := AccountView.dataPtr market
   AccountView.writeDataU8  market offInit 1
   AccountView.writeDataU8  market offBump canonBump
-  pubkeyCopy (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr payer)
+  AccountView.writeDataU8  market offVaultBump vaultBump
+  AccountView.writeDataU8  market offBaseDecimals baseDecimals
+  AccountView.writeDataU8  market offQuoteDecimals quoteDecimals
+  pubkeyCopy (hdr + offAuthority) (AccountView.keyPtr payer)
+  pubkeyCopy (hdr + offBaseMint) (AccountView.keyPtr baseMint)
+  pubkeyCopy (hdr + offQuoteMint) (AccountView.keyPtr quoteMint)
+  pubkeyCopy (hdr + offBaseVault) (AccountView.keyPtr baseVault)
+  pubkeyCopy (hdr + offQuoteVault) (AccountView.keyPtr quoteVault)
   AccountView.writeDataU64 market offNextOrderId 1
   AccountView.writeDataU64 market offSeq 1
 
-/-- `op = 1`: register `trader` (if new) and credit its free balances. Authority only (ledger
-    balances are not backed by tokens in this version). `trader` may be the authority itself.
-    Accounts `[authority(S), market(W), trader]`, data `[1, base u64, quote u64]`. -/
-@[noinline] def handleRegisterDeposit (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) :
-    SolanaM Unit := do
-  SolanaM.require (ixLen >= 17) Err.invalidInstructionData
-  let auth      := a0
-  let market    ← AccountView.nextCursor auth
-  let rawTrader ← AccountView.nextCursor market
-  AccountView.requireNonDup auth
+/-- Checks shared by deposit and withdraw, after which the vault, mint and token program are the
+    market's for `asset`: `ixLen ≥ 10`, no duplicate accounts, `trader` signs, `checkMarket`
+    (owned by this program and writable, so it fails while the market is delegated), `asset ≤ 1`,
+    `amount > 0`, `vault` / `mint` equal the header's keys for `asset`, and the token program is
+    classic SPL Token. Returns `asset` as a `UInt64`. -/
+@[noinline] def checkTransfer (trader market user vault mint tokenProg : AccountView) (progId ixPtr : Ptr)
+    (ixLen : UInt64) : SolanaM UInt64 := do
+  SolanaM.require (ixLen >= 10) Err.invalidInstructionData
+  AccountView.requireNonDup trader
   AccountView.requireNonDup market
-  let trader ← AccountView.resolveDup rawTrader 0 auth
-  SolanaM.require (← AccountView.isSigner auth) Err.missingRequiredSignature
+  AccountView.requireNonDup user
+  AccountView.requireNonDup vault
+  AccountView.requireNonDup mint
+  AccountView.requireNonDup tokenProg
+  SolanaM.require (← AccountView.isSigner trader) Err.missingRequiredSignature
   checkMarket market progId
-  SolanaM.require (← pubkeyEq (AccountView.dataPtr market + offAuthority) (AccountView.keyPtr auth))
-    Err.missingRequiredSignature
+  let asset ← loadU8 ixPtr 1
+  SolanaM.require (asset <= ASSET_QUOTE) Err.invalidArgument
+  SolanaM.require ((← loadU64 ixPtr 2) > 0) Err.invalidArgument
+  let a := asset.toUInt64
+  let hdr := AccountView.dataPtr market
+  SolanaM.require (← pubkeyEq (hdr + offBaseVault + a * 32) (AccountView.keyPtr vault)) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (hdr + offBaseMint + a * 32) (AccountView.keyPtr mint)) Err.invalidAccountData
+  checkTokenProg tokenProg
+  return a
 
-  let baseAmt  ← loadU64 ixPtr 1
-  let quoteAmt ← loadU64 ixPtr 9
+/-- `op = 7` (base layer, market not delegated): move `amount` of `asset` (0 base, 1 quote) from
+    the trader's token account into the market's vault (`TransferChecked` signed by the trader)
+    and credit the trader's free balance. A trader not yet in the table is registered first if a
+    slot is free; otherwise the deposit fails (`AccountDataTooSmall`) before anything is written.
+    Accounts `[trader(S), market(W), trader_token(W), vault(W), mint, token_program]`,
+    data `[7, asset u8, amount u64]`. -/
+@[noinline] def processDeposit (trader market src vault mint tokenProg : AccountView) (progId ixPtr : Ptr)
+    (ixLen : UInt64) : SolanaM Unit := do
+  let a ← checkTransfer trader market src vault mint tokenProg progId ixPtr ixLen
+  let amount ← loadU64 ixPtr 2
   let numTraders ← AccountView.readDataU64 market offNumTraders
   SolanaM.require (numTraders <= MAX_TRADERS) Err.invalidAccountData
   let existing ← findTraderLoop market (AccountView.keyPtr trader) 0 numTraders
@@ -86,13 +143,59 @@ variable [ClobConfig]
       pubkeyCopy (traderPtr market numTraders) (AccountView.keyPtr trader)
       AccountView.writeDataU64 market offNumTraders (numTraders + 1)
       pure numTraders
-
   let tp := traderPtr market slot
-  let newBase  ← checkedAdd64 (← loadU64 tp trOffBaseFree) baseAmt
-  let newQuote ← checkedAdd64 (← loadU64 tp trOffQuoteFree) quoteAmt
-  storeU64 tp trOffBaseFree  newBase
-  storeU64 tp trOffQuoteFree newQuote
+  let freeOff := trOffBaseFree + a * 16
+  storeU64 tp freeOff (← checkedAdd64 (← loadU64 tp freeOff) amount)
   AccountView.writeDataU64 market offSeq (← checkedAdd64 (← AccountView.readDataU64 market offSeq) 1)
+  let decimals ← AccountView.readDataU8 market (offBaseDecimals + a)
+  Token.vaultDeposit tokenProg src mint vault trader amount decimals
+
+/-- `op = 8` (base layer, market not delegated): debit `amount` of `asset` from the trader's free
+    balance (never its locked balance) and move it from the vault to `dst` with `TransferChecked`
+    signed by the vault authority PDA. `dst` must be a 165-byte token account whose token owner
+    is the trader, and neither vault.
+    Accounts `[trader(S), market(W), dst(W), vault(W), mint, token_program, vault_authority]`,
+    data `[8, asset u8, amount u64]`. -/
+@[noinline] def processWithdraw (trader market dst vault mint tokenProg vaultAuth : AccountView)
+    (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let a ← checkTransfer trader market dst vault mint tokenProg progId ixPtr ixLen
+  AccountView.requireNonDup vaultAuth
+  let amount ← loadU64 ixPtr 2
+  let hdr := AccountView.dataPtr market
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr dst) (hdr + offBaseVault))) Err.invalidArgument
+  SolanaM.require (!(← pubkeyEq (AccountView.keyPtr dst) (hdr + offQuoteVault))) Err.invalidArgument
+  SolanaM.require ((← AccountView.dataLen dst) == Token.TOKEN_ACCOUNT_LEN) Err.invalidAccountData
+  SolanaM.require (← pubkeyEq (AccountView.dataPtr dst + Token.accOffOwner) (AccountView.keyPtr trader))
+    Err.illegalOwner
+  let numTraders ← AccountView.readDataU64 market offNumTraders
+  SolanaM.require (numTraders <= MAX_TRADERS) Err.invalidAccountData
+  let idx ← findTraderLoop market (AccountView.keyPtr trader) 0 numTraders
+  SolanaM.require (idx < MAX_TRADERS) Err.uninitializedAccount
+  let tp := traderPtr market idx
+  let freeOff := trOffBaseFree + a * 16
+  storeU64 tp freeOff (← checkedSub64 (← loadU64 tp freeOff) amount Err.insufficientFunds)
+  AccountView.writeDataU64 market offSeq (← checkedAdd64 (← AccountView.readDataU64 market offSeq) 1)
+  let decimals ← AccountView.readDataU8 market (offBaseDecimals + a)
+  let vaultBump ← AccountView.readDataU8 market offVaultBump
+  Token.vaultWithdrawSigned tokenProg vault mint dst vaultAuth amount decimals VAULT_TAG
+    (AccountView.keyPtr market) vaultBump
+
+@[inline] def handleDeposit (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let market    ← AccountView.nextCursor a0
+  let src       ← AccountView.nextCursor market
+  let vault     ← AccountView.nextCursor src
+  let mint      ← AccountView.nextCursor vault
+  let tokenProg ← AccountView.nextCursor mint
+  processDeposit a0 market src vault mint tokenProg progId ixPtr ixLen
+
+@[inline] def handleWithdraw (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
+  let market    ← AccountView.nextCursor a0
+  let dst       ← AccountView.nextCursor market
+  let vault     ← AccountView.nextCursor dst
+  let mint      ← AccountView.nextCursor vault
+  let tokenProg ← AccountView.nextCursor mint
+  let vaultAuth ← AccountView.nextCursor tokenProg
+  processWithdraw a0 market dst vault mint tokenProg vaultAuth progId ixPtr ixLen
 
 /-- `op = 2`: place a limit order. Locks worst-case collateral, matches crossing orders in
     price-time priority (cancel-maker STP), then rests the remainder if a slot is free and the

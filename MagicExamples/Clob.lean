@@ -1,9 +1,8 @@
 /-
   MagicExamples.Clob — two CLOB programs from one library, differing only in `ClobConfig`.
 
-  - `Default`: 8 traders, 16 orders, 6 per trader, tag `"clob"` (1,280-byte market, the
-    `lean-clob-er` layout).
-  - `Large`: 64 traders, 128 orders, 16 per trader, tag `"clbL"` (9,344-byte market).
+  - `Default`: 8 traders, 16 orders, 6 per trader, tag `"clob"` (1,408-byte market).
+  - `Large`: 64 traders, 128 orders, 16 per trader, tag `"clbL"` (9,472-byte market).
 
   Instances are `scoped`, so each `entrypoint` sees only its own config. The committed layout
   JSON (`lake exe magic-layout MagicExamples.Clob MagicExamples.Clob.<Name>`) is checked below.

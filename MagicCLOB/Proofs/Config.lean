@@ -13,24 +13,24 @@ variable [cfg : ClobConfig]
 
 /-- The market size computed in `UInt64` equals the `Nat` formula, and is at most 10,240. -/
 theorem marketSize_toNat :
-    marketSize.toNat = 128 + 64 * MAX_TRADERS.toNat + 40 * MAX_ORDERS.toNat ∧ marketSize.toNat ≤ 10240 := by
+    marketSize.toNat = 256 + 64 * MAX_TRADERS.toNat + 40 * MAX_ORDERS.toNat ∧ marketSize.toNat ≤ 10240 := by
   obtain ⟨ht, -, -, hs⟩ := cfg.wf
   have n64 : (64 : UInt64).toNat = 64 := rfl
   have n40 : (40 : UInt64).toNat = 40 := rfl
-  have n128 : (128 : UInt64).toNat = 128 := rfl
+  have n256 : (256 : UInt64).toNat = 256 := rfl
   have e1 : (cfg.maxTraders * 64).toNat = cfg.maxTraders.toNat * 64 := by
     rw [UInt64.toNat_mul, n64]; exact Nat.mod_eq_of_lt (by change _ < 2 ^ 64; omega)
   have e2 : (cfg.maxOrders * 40).toNat = cfg.maxOrders.toNat * 40 := by
     rw [UInt64.toNat_mul, n40]; exact Nat.mod_eq_of_lt (by change _ < 2 ^ 64; omega)
-  have e3 : (128 + cfg.maxTraders * 64).toNat = 128 + cfg.maxTraders.toNat * 64 := by
-    rw [UInt64.toNat_add, e1, n128]; exact Nat.mod_eq_of_lt (by change _ < 2 ^ 64; omega)
-  have e4 : (128 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat =
-      128 + cfg.maxTraders.toNat * 64 + cfg.maxOrders.toNat * 40 := by
+  have e3 : (256 + cfg.maxTraders * 64).toNat = 256 + cfg.maxTraders.toNat * 64 := by
+    rw [UInt64.toNat_add, e1, n256]; exact Nat.mod_eq_of_lt (by change _ < 2 ^ 64; omega)
+  have e4 : (256 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat =
+      256 + cfg.maxTraders.toNat * 64 + cfg.maxOrders.toNat * 40 := by
     rw [UInt64.toNat_add, e2, e3]; exact Nat.mod_eq_of_lt (by change _ < 2 ^ 64; omega)
-  change (128 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat = _ ∧
-    (128 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat ≤ 10240
+  change (256 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat = _ ∧
+    (256 + cfg.maxTraders * 64 + cfg.maxOrders * 40).toNat ≤ 10240
   rw [e4]
-  exact ⟨by change _ = 128 + 64 * cfg.maxTraders.toNat + 40 * cfg.maxOrders.toNat; omega, by omega⟩
+  exact ⟨by change _ = 256 + 64 * cfg.maxTraders.toNat + 40 * cfg.maxOrders.toNat; omega, by omega⟩
 
 /-- Every order slot below `MAX_ORDERS` lies inside the market. -/
 theorem order_slot_in_bounds (idx : UInt64) (h : idx < MAX_ORDERS) :
@@ -38,14 +38,14 @@ theorem order_slot_in_bounds (idx : UInt64) (h : idx < MAX_ORDERS) :
   have hi := UInt64.lt_iff_toNat_lt.mp h
   obtain ⟨hm, -⟩ := marketSize_toNat (cfg := cfg)
   obtain ⟨ht, -⟩ := cfg.wf
-  have hb : ORDER_BASE.toNat = 128 + 64 * cfg.maxTraders.toNat := by
-    change (128 + cfg.maxTraders * 64).toNat = _
+  have hb : ORDER_BASE.toNat = 256 + 64 * cfg.maxTraders.toNat := by
+    change (256 + cfg.maxTraders * 64).toNat = _
     rw [UInt64.toNat_add, UInt64.toNat_mul, show (64 : UInt64).toNat = 64 from rfl,
-      show (128 : UInt64).toNat = 128 from rfl, Nat.mod_eq_of_lt (by omega : cfg.maxTraders.toNat * 64 < 2 ^ 64),
+      show (256 : UInt64).toNat = 256 from rfl, Nat.mod_eq_of_lt (by omega : cfg.maxTraders.toNat * 64 < 2 ^ 64),
       Nat.mod_eq_of_lt (by omega)]
     omega
   rw [hb, hm]
-  change _ ≤ 128 + 64 * cfg.maxTraders.toNat + 40 * cfg.maxOrders.toNat
+  change _ ≤ 256 + 64 * cfg.maxTraders.toNat + 40 * cfg.maxOrders.toNat
   change idx.toNat < cfg.maxOrders.toNat at hi
   omega
 
