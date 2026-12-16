@@ -8,6 +8,8 @@
 //! - [`Validator`]: plays the ER validator on the base layer with the real delegation program
 //!   (`CommitState` + `Finalize` + `Undelegate`, which CPIs the program's undelegate callback).
 //! - [`counter`]: instruction builders for `MagicExamples.Counter` (`build/counter.so`).
+//! - [`vault`]: builders, state decoder and an invariant-checking fixture for
+//!   `MagicExamples.Vault` (`build/vault.so`) over a real SPL Token mint and vault.
 //! - [`token`]: mints, token accounts and transfers on the real SPL Token program LiteSVM ships.
 //! - [`send_er`]: [`send`] plus the ER's rule that only delegated accounts are writable.
 //! - [`oracle`]: reference encodings built from the Rust API crates
@@ -31,6 +33,7 @@ use solana_signer::Signer;
 use solana_transaction::Transaction;
 
 pub mod token;
+pub mod vault;
 
 pub use dlp_api;
 pub use magicblock_magic_program_api as magic_api;
