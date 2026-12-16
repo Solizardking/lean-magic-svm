@@ -6,3 +6,4 @@ dist/
 *-keypair.json
 *.keypair.json
 .DS_Store
+devnet/
