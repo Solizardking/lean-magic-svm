@@ -1,0 +1,19 @@
+name = "lean-magic-svm"
+version = "0.1.0"
+defaultTargets = ["MagicSVM", "MagicExamples", "magic-build"]
+
+[[require]]
+name = "lean-svm"
+git = "https://github.com/aeyakovenko/lean-svm"
+rev = "6de33b9de8e6f5071ac909636419ddb906119442"
+
+[[lean_lib]]
+name = "MagicSVM"
+
+[[lean_lib]]
+name = "MagicExamples"
+
+[[lean_exe]]
+name = "magic-build"
+root = "MagicSVM.Build"
+supportInterpreter = true
