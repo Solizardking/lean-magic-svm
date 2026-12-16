@@ -131,10 +131,15 @@ Behaviour:
 - `cancelOrder` cancels one of the signer's resting orders and unlocks its remaining collateral.
 - `delegate`: any signing payer, as in ephemeral-rollups-sdk. Delegates with seeds `[tag,
   authority]` and commit frequency `u32::MAX` (no periodic commits). Validator is optional. The
-  payer funds the delegation and gets the rent back on undelegation.
+  payer funds the delegation record and metadata. On undelegation the delegation program, not this
+  program, decides where those lamports go: against the devnet `dlp.so` fixture most of it is paid
+  to the protocol and validator fee vaults, and the payer gets back only the remainder (possibly 0).
 - `commit` / `commitAndUndelegate`: any signing payer. The program CPIs `ScheduleIntentBundle` to
   the Magic program for the one market. The ER accepts transactions over 1232 bytes, so clients
   must not reject large ER transactions client-side.
+- Compute: a taker that sweeps many resting orders can exceed the default 200k CU. On the large
+  config (128 orders) a full sweep uses about 336k CU, so send a compute-budget instruction with
+  large takers.
 - Every successful op 1-3 increments `seq`.
 
 ## Errors

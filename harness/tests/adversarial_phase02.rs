@@ -1925,11 +1925,12 @@ fn access_rules_any_payer_delegates_commits_undelegates() {
     }
 }
 
-/// README "delegate": "The payer funds the delegation and gets the rent back on undelegation."
+/// README "delegate": the payer funds the delegation record/metadata; on undelegation the delegation
+/// program pays most of it to the fee vaults and refunds only the remainder to the payer.
 /// Checked against the real delegation program (`fixtures/dlp.so`): where do the delegation record /
 /// metadata lamports go when the market is undelegated?
 #[test]
-fn readme_claim_delegator_gets_rent_back_on_undelegation() {
+fn readme_claim_delegation_rent_goes_to_fee_vaults() {
     let c = cfg_default();
     let mut w = world_with_traders(&c, 33, 1);
     let delegator = w.outsider;
@@ -1956,7 +1957,9 @@ fn readme_claim_delegator_gets_rent_back_on_undelegation() {
         f1 - f0,
         v1 - v0
     );
-    assert!(end - after_delegate >= locked, "delegator did not get the delegation rent ({locked} lamports) back: it went to the fee vaults (+{} protocol, +{} validator)", f1 - f0, v1 - v0);
+    let refund = end - after_delegate;
+    assert!(refund <= locked, "payer refund {refund} exceeds the locked delegation rent {locked}");
+    assert_eq!(refund + (f1 - f0) + (v1 - v0), locked, "delegation rent must be split between payer refund and fee vaults");
 }
 
 /// While delegated, nobody but the delegation program can recreate the market through the
