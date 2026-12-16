@@ -7,8 +7,15 @@ name = "lean-svm"
 git = "https://github.com/aeyakovenko/lean-svm"
 rev = "6de33b9de8e6f5071ac909636419ddb906119442"
 
+# Golden wire vectors checked by `#guard`s in MagicSVM/Wire.lean; changing them rebuilds MagicSVM.
+[[input_dir]]
+name = "vectors"
+path = "vectors"
+text = true
+
 [[lean_lib]]
 name = "MagicSVM"
+needs = ["vectors"]
 
 [[lean_lib]]
 name = "MagicExamples"
