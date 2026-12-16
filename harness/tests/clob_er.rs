@@ -1,7 +1,7 @@
 //! CLOB ER lifecycle for both configs against the real delegation program: delegate → trade in
 //! the ER simulation → commit → commit+undelegate → validator settles → undelegate callback
 //! recreates the market on the base layer. Delegate and commit accept any signing payer
-//! (ephemeral-rollups-sdk rules); register/deposit stays authority-only.
+//! (ephemeral-rollups-sdk rules). Vault deposits / withdrawals around delegation are in `vault_*`.
 
 use magic_svm_test::clob::{Book, ASK, BID, CONFIGS};
 use magic_svm_test::*;
@@ -41,8 +41,7 @@ fn full_er_lifecycle_any_signer() {
         assert_eq!(ix_err(send(&mut b.svm, &bob, &[cfg.place(&bob.pubkey(), &market, BID, 100, 1)], &[])), E::IllegalOwner);
 
         // ER: trade, checking invariants and conservation after every op.
-        let mut er = Book { cfg, svm: cfg.er_layer(), authority: b.authority.insecure_clone(), market, expected: b.expected };
-        clone_account(&b.svm, &mut er.svm, &market, &cfg.program_id);
+        let mut er = b.to_er();
         for kp in [&alice, &bob] {
             er.svm.airdrop(&kp.pubkey(), LAMPORTS_PER_SOL).unwrap();
         }
@@ -84,7 +83,7 @@ fn full_er_lifecycle_any_signer() {
         assert_eq!(acc.data, snap.data, "recreated data equals committed data");
 
         // Base layer trading works again, and the ledger carried over.
-        b.expected = er.expected;
+        assert_eq!(b.expected, er.expected, "trading conserves the ledger");
         b.check();
         ok(b.place(&alice, ASK, 99, 1));
         let m = b.read();

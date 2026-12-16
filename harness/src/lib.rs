@@ -9,7 +9,9 @@
 //!   (`CommitState` + `Finalize` + `Undelegate`, which CPIs the program's undelegate callback).
 //! - [`counter`]: instruction builders for `MagicExamples.Counter` (`build/counter.so`).
 //! - [`clob`]: builders, market decoder and invariant checks for `MagicExamples.Clob`
-//!   (`build/clob-default.so`, `build/clob-large.so`).
+//!   (`build/clob-default.so`, `build/clob-large.so`), with real SPL token vaults.
+//! - [`token`]: mints, token accounts and transfers on the real SPL Token program LiteSVM ships.
+//! - [`send_er`]: [`send`] plus the ER's rule that only delegated accounts are writable.
 //! - [`oracle`]: reference encodings built from the Rust API crates
 //!   (`magicblock-delegation-program-api`, `magicblock-magic-program-api`).
 
@@ -17,6 +19,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
+use solana_transaction_error::TransactionError;
 use litesvm::LiteSVM;
 use solana_account::Account;
 use solana_address::Address;
@@ -30,6 +33,7 @@ use solana_signer::Signer;
 use solana_transaction::Transaction;
 
 pub mod clob;
+pub mod token;
 
 pub use dlp_api;
 pub use magicblock_magic_program_api as magic_api;
@@ -139,12 +143,26 @@ pub fn send(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], fake_signer
     svm.send_transaction(tx)
 }
 
+/// [`send`] on the ER simulation, enforcing what the real ER validator enforces before execution:
+/// every writable account must be delegated (`delegated`), a signer (fee payers and traders), or
+/// the Magic context. Anything else (for example a base-layer SPL vault) is rejected with
+/// `InvalidWritableAccount` and nothing runs.
+pub fn send_er(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], delegated: &[Address]) -> TxResult {
+    let blocked = ixs.iter().flat_map(|ix| &ix.accounts).any(|m| {
+        m.is_writable && !m.is_signer && m.pubkey != MAGIC_CONTEXT_ID && !delegated.contains(&m.pubkey)
+    });
+    if blocked {
+        return Err(FailedTransactionMetadata { err: TransactionError::InvalidWritableAccount, meta: Default::default() });
+    }
+    send(svm, payer, ixs, &[])
+}
+
 /// The `InstructionError` of a failed transaction (panics if it succeeded).
 pub fn ix_err(res: TxResult) -> InstructionError {
     match res {
         Ok(meta) => panic!("expected failure, got success:\n{}", meta.logs.join("\n")),
         Err(f) => match f.err {
-            solana_transaction_error::TransactionError::InstructionError(_, e) => e,
+            TransactionError::InstructionError(_, e) => e,
             other => panic!("expected instruction error, got {other:?}\n{}", f.meta.logs.join("\n")),
         },
     }

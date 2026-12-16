@@ -1,9 +1,9 @@
-//! CLOB engine on the base layer, for both example configs: init, register/deposit, matching,
-//! STP, cancel, caps and the phase-02 adversarial cases. `Book` checks the invariants and
-//! per-asset Σ(free + locked) conservation after every successful instruction, and that every
-//! failed one left the market unchanged.
+//! CLOB engine on the base layer, for both example configs: init, deposit registration, matching,
+//! STP, cancel, caps and the phase-02 adversarial cases. `Book` checks the invariants, per-asset
+//! Σ(free + locked) conservation and vault backing after every successful instruction, and that
+//! every failed one left the market and vaults unchanged. Vault-specific cases are in `vault_*`.
 
-use magic_svm_test::clob::{self, Book, Config, ASK, BID, CONFIGS};
+use magic_svm_test::clob::{self, Book, Config, ASK, BASE, BID, CONFIGS, DECIMALS, QUOTE};
 use magic_svm_test::*;
 use solana_account::Account;
 use solana_instruction::error::InstructionError as E;
@@ -29,6 +29,8 @@ fn init_market_layout() {
         assert_eq!(m.bump, cfg.market(&b.authority.pubkey()).1);
         assert_eq!(m.authority, b.authority.pubkey());
         assert_eq!((m.next_order_id, m.seq, m.num_traders), (1, 1, 0));
+        assert_eq!(m.vault_bump, cfg.vault_authority(&b.market).1);
+        assert_eq!((m.base_decimals, m.quote_decimals), (DECIMALS[0], DECIMALS[1]));
     }
 }
 
@@ -37,54 +39,55 @@ fn init_rejects_reinit_wrong_bump_and_wrong_address() {
     for cfg in CONFIGS {
         let mut b = book(cfg);
         let auth = b.authority.insecure_clone();
-        assert_eq!(ix_err(send(&mut b.svm, &auth, &[cfg.init(&auth.pubkey())], &[])), E::AccountAlreadyInitialized);
+        let (mints, vaults) = (b.mints, b.vaults);
+        assert_eq!(ix_err(send(&mut b.svm, &auth, &[cfg.init(&auth.pubkey(), mints, vaults)], &[])), E::AccountAlreadyInitialized);
 
         let payer = funded(&mut b.svm);
-        let mut ix = cfg.init(&payer.pubkey());
+        let (market, _) = cfg.market(&payer.pubkey());
+        let vaults = b.new_vaults(&market);
+        let mut ix = cfg.init(&payer.pubkey(), mints, vaults);
         ix.data[1] = ix.data[1].wrapping_sub(1);
         assert_eq!(ix_err(send(&mut b.svm, &payer, &[ix], &[])), E::InvalidSeeds);
         // Another config's tag gives another address.
         let other = if cfg.name == "default" { clob::LARGE } else { clob::DEFAULT };
-        let mut ix = cfg.init(&payer.pubkey());
+        let mut ix = cfg.init(&payer.pubkey(), mints, vaults);
         ix.accounts[1].pubkey = pda(&[&other.tag, payer.pubkey().as_ref()], &cfg.program_id).0;
         assert_eq!(ix_err(send(&mut b.svm, &payer, &[ix], &[])), E::InvalidSeeds);
         // Pre-funded market address still initializes.
-        let (market, _) = cfg.market(&payer.pubkey());
         b.svm.airdrop(&market, LAMPORTS_PER_SOL / 100).unwrap();
-        ok(send(&mut b.svm, &payer, &[cfg.init(&payer.pubkey())], &[]));
+        ok(send(&mut b.svm, &payer, &[cfg.init(&payer.pubkey(), mints, vaults)], &[]));
         assert_eq!(b.svm.get_account(&market).unwrap().data.len(), cfg.market_size());
     }
 }
 
 #[test]
-fn register_deposit_is_authority_only() {
+fn deposit_registers_trader_once_and_credits_free() {
     for cfg in CONFIGS {
         let mut b = book(cfg);
         let alice = b.trader(1, 100, 1000);
-        b.deposit(&alice.pubkey(), 5, 7); // existing trader is credited, not re-registered
+        b.deposit(&alice, 5, 7); // existing trader is credited, not re-registered
         let m = b.read();
         assert_eq!(m.num_traders, 1);
-        assert_eq!(m.trader(&alice.pubkey()).base_free, 105);
-        assert_eq!(m.trader(&alice.pubkey()).quote_free, 1007);
-        // The authority may register itself (trader account = duplicate of index 0).
-        let auth = b.authority.pubkey();
-        b.deposit(&auth, 1, 1);
+        let t = m.trader(&alice.pubkey());
+        assert_eq!((t.base_free, t.quote_free, t.base_locked, t.quote_locked), (105, 1007, 0, 0));
+        // The authority is an ordinary trader: it registers itself by depositing.
+        let auth = b.authority.insecure_clone();
+        b.fund(&auth.pubkey(), QUOTE, 0);
+        b.deposit(&auth, 1, 0);
         assert_eq!(b.read().num_traders, 2);
 
-        // Anyone else signing is rejected, even crediting themselves.
-        let ix = cfg.register_deposit(&alice.pubkey(), &b.market, &alice.pubkey(), 1, 1);
-        assert_eq!(ix_err(b.exec(&alice, ix)), E::MissingRequiredSignature);
-        // Unsigned authority.
-        let mut ix = cfg.register_deposit(&auth, &b.market, &alice.pubkey(), 1, 1);
+        // Unsigned trader.
+        let mut ix = b.deposit_ix(&alice.pubkey(), BASE, 1);
         ix.accounts[0].is_signer = false;
-        assert_eq!(ix_err(b.exec(&alice, ix)), E::MissingRequiredSignature);
-        // Trader slot duplicating the market (index 1) is rejected.
-        let ix = cfg.register_deposit(&auth, &b.market, &b.market, 1, 1);
-        let kp = b.authority.insecure_clone();
-        assert_eq!(ix_err(b.exec(&kp, ix)), E::InvalidAccountData);
-        // Balance overflow.
-        let ix = cfg.register_deposit(&auth, &b.market, &alice.pubkey(), u64::MAX, 0);
-        assert_eq!(ix_err(b.exec(&kp, ix)), E::ArithmeticOverflow);
+        assert_eq!(ix_err(b.exec(&auth, ix)), E::MissingRequiredSignature);
+        // Trader slot duplicating the market (index 1).
+        let mut ix = b.deposit_ix(&alice.pubkey(), BASE, 1);
+        ix.accounts[0] = solana_instruction::AccountMeta::new_readonly(b.market, false);
+        assert_eq!(ix_err(b.exec(&alice, ix)), E::InvalidAccountData);
+        // The phase-02 authority ledger credit (op 1) is gone.
+        let ix = Instruction::new_with_bytes(cfg.program_id, &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1],
+            vec![AccountMeta::new_readonly(auth.pubkey(), true), AccountMeta::new(b.market, false), AccountMeta::new_readonly(alice.pubkey(), false)]);
+        assert_eq!(ix_err(b.exec(&auth, ix)), E::InvalidInstructionData);
     }
 }
 
@@ -92,14 +95,13 @@ fn register_deposit_is_authority_only() {
 fn trader_cap() {
     for cfg in CONFIGS {
         let mut b = book(cfg);
-        for i in 0..cfg.max_traders {
-            b.trader(i as u8 + 1, 1, 1);
-        }
+        let traders: Vec<Keypair> = (0..cfg.max_traders).map(|i| b.trader(i as u8 + 1, 1, 1)).collect();
         assert_eq!(b.read().num_traders as usize, cfg.max_traders);
-        let extra = Keypair::new();
-        let ix = cfg.register_deposit(&b.authority.pubkey(), &b.market, &extra.pubkey(), 1, 1);
-        let kp = b.authority.insecure_clone();
-        assert_eq!(ix_err(b.exec(&kp, ix)), E::AccountDataTooSmall);
+        let extra = funded(&mut b.svm);
+        b.fund(&extra.pubkey(), BASE, 1);
+        assert_eq!(ix_err(b.deposit_tokens(&extra, BASE, 1)), E::AccountDataTooSmall);
+        // Registered traders still deposit when the table is full.
+        b.deposit(&traders[0], 2, 0);
     }
 }
 
@@ -250,7 +252,7 @@ fn place_rejects_bad_arguments() {
         let mut ix = cfg.place(&t.pubkey(), &b.market, BID, 1, 1);
         ix.accounts[0].is_signer = false;
         assert_eq!(ix_err(b.exec(&stranger, ix)), E::MissingRequiredSignature, "non-signer");
-        let ix = Instruction::new_with_bytes(cfg.program_id, &[7], vec![AccountMeta::new(t.pubkey(), true)]);
+        let ix = Instruction::new_with_bytes(cfg.program_id, &[9], vec![AccountMeta::new(t.pubkey(), true)]);
         assert_eq!(ix_err(b.exec(&t, ix)), E::InvalidInstructionData, "unknown opcode");
         let ix = Instruction::new_with_bytes(cfg.program_id, &[2], vec![AccountMeta::new(t.pubkey(), true)]);
         assert_eq!(ix_err(b.exec(&t, ix)), E::NotEnoughAccountKeys);
@@ -301,11 +303,10 @@ fn market_of_other_config_is_rejected() {
         let acc = ba.svm.get_account(&ba.market).unwrap();
         // Same bytes, handed to program B as if B owned it.
         let mut bb = book(bcfg);
-        let ix = bcfg.register_deposit(&bb.authority.pubkey(), &ba.market, &t.pubkey(), 1, 1);
+        let ix = bcfg.deposit(&t.pubkey(), &ba.market, &bb.ata(&t.pubkey(), BASE), &bb.vaults[0], &bb.mints[0], BASE, 1);
         bb.svm.set_account(ba.market, solana_account::Account { owner: bcfg.program_id, ..acc }).unwrap();
-        let kp = bb.authority.insecure_clone();
         bb.svm.airdrop(&t.pubkey(), LAMPORTS_PER_SOL).unwrap();
-        assert_eq!(ix_err(send(&mut bb.svm, &kp, &[ix], &[])), E::InvalidAccountData, "{} market to {}", a.name, bcfg.name);
+        assert_eq!(ix_err(send(&mut bb.svm, &t, &[ix], &[])), E::InvalidAccountData, "{} market to {}", a.name, bcfg.name);
         let ix = bcfg.place(&t.pubkey(), &ba.market, BID, 1, 1);
         assert_eq!(ix_err(send(&mut bb.svm, &t, &[ix], &[])), E::InvalidAccountData);
     }

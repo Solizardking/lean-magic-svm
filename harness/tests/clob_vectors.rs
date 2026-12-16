@@ -8,7 +8,7 @@
 //!
 //! Regenerate with `UPDATE_VECTORS=1 cargo test --test clob_vectors`.
 
-use magic_svm_test::clob::{Book, Config, ASK, BID, CONFIGS, HEADER_SIZE, ORDER_STRIDE, TRADER_STRIDE};
+use magic_svm_test::clob::{Book, Config, ASK, BASE, BID, CONFIGS, HEADER_SIZE, ORDER_STRIDE, QUOTE, TRADER_STRIDE, VAULT_TAG};
 use magic_svm_test::*;
 use serde_json::{json, Value};
 use solana_address::Address;
@@ -34,12 +34,14 @@ fn layout_json_matches_decoder() {
     for cfg in CONFIGS {
         let text = std::fs::read_to_string(repo_path(&format!("vectors/clob_layout_{}.json", cfg.name))).unwrap();
         let l: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(l["schema"], "magic-clob-layout/v1");
+        assert_eq!(l["schema"], "magic-clob-layout/v2");
         assert_eq!(l["maxTraders"], cfg.max_traders);
         assert_eq!(l["maxOrders"], cfg.max_orders);
         assert_eq!(l["maxOrdersPerTrader"], cfg.max_orders_per_trader);
         assert_eq!(l["tag"], hex(&cfg.tag));
         assert_eq!(l["seeds"], json!(["tag", "authority"]));
+        assert_eq!(l["vaultTag"], hex(&VAULT_TAG));
+        assert_eq!(l["vaultSeeds"], json!(["vaultTag", "market"]));
         assert_eq!(l["marketSize"], cfg.market_size());
         assert_eq!(l["header"]["size"], HEADER_SIZE);
         assert_eq!((l["trader"]["base"].clone(), l["trader"]["stride"].clone(), l["trader"]["count"].clone()),
@@ -48,10 +50,12 @@ fn layout_json_matches_decoder() {
             (json!(cfg.order_base()), json!(ORDER_STRIDE), json!(cfg.max_orders)));
         let s = |v: &[(&str, u64, &str)]| v.iter().map(|(n, o, t)| (n.to_string(), *o, t.to_string())).collect::<Vec<_>>();
         assert_eq!(offsets(&l["header"]), s(&[
-            ("initialized", 0, "u8"), ("bump", 1, "u8"), ("authority", 8, "pubkey"), ("nextOrderId", 40, "u64"),
+            ("initialized", 0, "u8"), ("bump", 1, "u8"), ("vaultBump", 2, "u8"), ("baseDecimals", 3, "u8"),
+            ("quoteDecimals", 4, "u8"), ("authority", 8, "pubkey"), ("nextOrderId", 40, "u64"),
             ("numTraders", 48, "u64"), ("totalTrades", 56, "u64"), ("totalBaseVol", 64, "u64"),
             ("totalQuoteVol", 72, "u64"), ("lastPrice", 80, "u64"), ("lastQty", 88, "u64"),
-            ("lastSide", 96, "u8"), ("seq", 104, "u64"),
+            ("lastSide", 96, "u8"), ("seq", 104, "u64"), ("baseMint", 128, "pubkey"), ("quoteMint", 160, "pubkey"),
+            ("baseVault", 192, "pubkey"), ("quoteVault", 224, "pubkey"),
         ]));
         assert_eq!(offsets(&l["trader"]), s(&[
             ("owner", 0, "pubkey"), ("baseFree", 32, "u64"), ("baseLocked", 40, "u64"),
@@ -83,6 +87,9 @@ fn scenario(cfg: Config) -> Vec<(&'static str, Vec<u8>)> {
     ok(b.cancel(&bob, 4));
     ok(b.place(&alice, BID, 106, 2)); // STP cancels alice's own ask @105; rests as id 5
     out.push(("traded", raw(&b)));
+    ok(b.withdraw(&carol, BASE, 10));
+    ok(b.withdraw(&bob, QUOTE, 1_000));
+    out.push(("withdrawn", raw(&b)));
     out
 }
 
@@ -127,16 +134,33 @@ fn instruction_vectors() {
     let authority = Keypair::new_from_array([0xA0; 32]).pubkey();
     let trader = Keypair::new_from_array([1; 32]).pubkey();
     let validator = Address::from_str_const("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
+    let mints = [Address::new_from_array([0xB0; 32]), Address::new_from_array([0xB1; 32])];
+    let vaults = [Address::new_from_array([0xB2; 32]), Address::new_from_array([0xB3; 32])];
+    let user_tokens = [Address::new_from_array([0xD0; 32]), Address::new_from_array([0xD1; 32])];
     let out: Vec<Value> = CONFIGS
         .iter()
         .map(|cfg| {
             let (market, bump) = cfg.market(&authority);
             let (a, m, t) = (authority.to_string(), market.to_string(), trader.to_string());
+            let s = |k: &Address| k.to_string();
             let big = u64::MAX - 1;
+            let transfer_args = |asset: u8, amount: String, token: &str| {
+                let i = asset as usize;
+                json!({ "trader": t, "market": m, token: s(&user_tokens[i]), "vault": s(&vaults[i]),
+                        "mint": s(&mints[i]), "asset": asset, "amount": amount })
+            };
             let ixs = vec![
-                ix_json("initMarket", json!({ "payer": a, "bump": bump }), &cfg.init(&authority)),
-                ix_json("registerDeposit", json!({ "authority": a, "market": m, "trader": t, "base": "1000", "quote": big.to_string() }),
-                    &cfg.register_deposit(&authority, &market, &trader, 1000, big)),
+                ix_json("initMarket", json!({ "payer": a, "bump": bump, "baseMint": s(&mints[0]), "quoteMint": s(&mints[1]),
+                        "baseVault": s(&vaults[0]), "quoteVault": s(&vaults[1]) }),
+                    &cfg.init(&authority, mints, vaults)),
+                ix_json("deposit", transfer_args(BASE, "1000".into(), "source"),
+                    &cfg.deposit(&trader, &market, &user_tokens[0], &vaults[0], &mints[0], BASE, 1000)),
+                ix_json("deposit", transfer_args(QUOTE, big.to_string(), "source"),
+                    &cfg.deposit(&trader, &market, &user_tokens[1], &vaults[1], &mints[1], QUOTE, big)),
+                ix_json("withdraw", transfer_args(BASE, "7".into(), "destination"),
+                    &cfg.withdraw(&trader, &market, &user_tokens[0], &vaults[0], &mints[0], BASE, 7)),
+                ix_json("withdraw", transfer_args(QUOTE, big.to_string(), "destination"),
+                    &cfg.withdraw(&trader, &market, &user_tokens[1], &vaults[1], &mints[1], QUOTE, big)),
                 ix_json("placeOrder", json!({ "trader": t, "market": m, "side": BID, "price": "101", "qty": big.to_string() }),
                     &cfg.place(&trader, &market, BID, 101, big)),
                 ix_json("placeOrder", json!({ "trader": t, "market": m, "side": ASK, "price": "258", "qty": "7" }),
