@@ -10,8 +10,9 @@
   - commit+undelegate: `[11u32][0u8][1u8 Some][0u32 Standalone][n u64][2 … n+1][0u32 Standalone][0u8][0u8][0u64]`
 
   Access rules equal the Rust SDK: `payer` must sign; ownership and delegation of the committed
-  accounts are enforced by the Magic program. MagicSVM also rejects duplicate account entries and
-  non-canonical Magic program / Magic context accounts.
+  accounts are enforced by the Magic program. MagicSVM also rejects duplicate account entries,
+  the same `AccountView` passed twice to `commitN` / `commitAndUndelegateN` (`InvalidArgument`;
+  the Rust SDK deduplicates instead) and non-canonical Magic program / Magic context accounts.
 -/
 import LeanSVM.Runtime
 import LeanSVM.Input
@@ -91,12 +92,14 @@ namespace MagicSVM
   scheduleIntentBundle payer magicProg magicCtx accs 1 false
 
 @[noinline] def commit2 (payer a0 a1 magicProg magicCtx : AccountView) : SolanaM Unit := do
+  SolanaM.require (a0 != a1) Err.invalidArgument
   let accs ← stackAlloc 24
   storeU64 accs 0 a0
   storeU64 accs 8 a1
   scheduleIntentBundle payer magicProg magicCtx accs 2 false
 
 @[noinline] def commit3 (payer a0 a1 a2 magicProg magicCtx : AccountView) : SolanaM Unit := do
+  SolanaM.require (a0 != a1 && a0 != a2 && a1 != a2) Err.invalidArgument
   let accs ← stackAlloc 24
   storeU64 accs 0 a0
   storeU64 accs 8 a1
@@ -109,6 +112,7 @@ namespace MagicSVM
   scheduleIntentBundle payer magicProg magicCtx accs 1 true
 
 @[noinline] def commitAndUndelegate2 (payer a0 a1 magicProg magicCtx : AccountView) : SolanaM Unit := do
+  SolanaM.require (a0 != a1) Err.invalidArgument
   let accs ← stackAlloc 24
   storeU64 accs 0 a0
   storeU64 accs 8 a1
@@ -116,6 +120,7 @@ namespace MagicSVM
 
 @[noinline] def commitAndUndelegate3 (payer a0 a1 a2 magicProg magicCtx : AccountView) :
     SolanaM Unit := do
+  SolanaM.require (a0 != a1 && a0 != a2 && a1 != a2) Err.invalidArgument
   let accs ← stackAlloc 24
   storeU64 accs 0 a0
   storeU64 accs 8 a1

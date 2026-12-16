@@ -134,6 +134,30 @@ theorem scheduleIntentBundle_rejects_unsigned_payer
   simp only [hnosig, bne_self_eq_false]
   exact bind_err (require_false s rfl)
 
+/-- Committing the same account view twice is rejected before anything else (2 accounts). -/
+theorem commit2_rejects_alias (payer a magicProg magicCtx : UInt64) (s : SvmState) :
+    commit2 payer a a magicProg magicCtx s = .err Err.invalidArgument s := by
+  unfold commit2
+  exact bind_err (require_false s (by simp))
+
+theorem commitAndUndelegate2_rejects_alias (payer a magicProg magicCtx : UInt64) (s : SvmState) :
+    commitAndUndelegate2 payer a a magicProg magicCtx s = .err Err.invalidArgument s := by
+  unfold commitAndUndelegate2
+  exact bind_err (require_false s (by simp))
+
+/-- Same for 3 accounts: any two equal account views are rejected. -/
+theorem commit3_rejects_alias (payer a0 a1 a2 magicProg magicCtx : UInt64) (s : SvmState)
+    (h : a0 = a1 ∨ a0 = a2 ∨ a1 = a2) :
+    commit3 payer a0 a1 a2 magicProg magicCtx s = .err Err.invalidArgument s := by
+  unfold commit3
+  exact bind_err (require_false s (by rcases h with h | h | h <;> simp [h]))
+
+theorem commitAndUndelegate3_rejects_alias (payer a0 a1 a2 magicProg magicCtx : UInt64) (s : SvmState)
+    (h : a0 = a1 ∨ a0 = a2 ∨ a1 = a2) :
+    commitAndUndelegate3 payer a0 a1 a2 magicProg magicCtx s = .err Err.invalidArgument s := by
+  unfold commitAndUndelegate3
+  exact bind_err (require_false s (by rcases h with h | h | h <;> simp [h]))
+
 /-- Delegation rejects a payer that did not sign, before touching memory. -/
 theorem delegateExec_rejects_unsigned_payer
     (a : DelegateAccounts) (progId signers data ixLen dataLen : UInt64) (s : SvmState)
