@@ -1,6 +1,6 @@
 name = "lean-magic-svm"
 version = "0.1.0"
-defaultTargets = ["MagicSVM", "MagicExamples", "magic-build"]
+defaultTargets = ["MagicSVM", "MagicCLOB", "MagicExamples", "magic-build"]
 
 [[require]]
 name = "lean-svm"
@@ -18,9 +18,18 @@ name = "MagicSVM"
 needs = ["vectors"]
 
 [[lean_lib]]
+name = "MagicCLOB"
+
+[[lean_lib]]
 name = "MagicExamples"
+needs = ["vectors"]
 
 [[lean_exe]]
 name = "magic-build"
 root = "MagicSVM.Build"
+supportInterpreter = true
+
+[[lean_exe]]
+name = "magic-layout"
+root = "MagicCLOB.LayoutMain"
 supportInterpreter = true
