@@ -41,9 +41,8 @@ fn full_custody_lifecycle_through_delegation() {
     assert_eq!(s.slots[2], (carol.pubkey(), 200));
 
     // Any signer delegates; base deposit / withdraw / transfer stop.
-    let validator = Validator::new(&mut env.svm);
     let stranger = funded(&mut env.svm);
-    ok(env.exec(&stranger, vault::delegate(&stranger.pubkey(), &state, u32::MAX, Some(validator.pubkey()))));
+    ok(env.exec(&stranger, vault::delegate(&stranger.pubkey(), &state, u32::MAX)));
     assert_eq!(env.svm.get_account(&state).unwrap().owner, DLP_ID);
     assert_eq!(ix_err(env.deposit(&carol, 2, 1)), E::IllegalOwner, "base deposit while delegated");
     assert_eq!(ix_err(env.withdraw(&carol, 2, 1)), E::IllegalOwner, "base withdraw while delegated");
@@ -78,7 +77,7 @@ fn full_custody_lifecycle_through_delegation() {
 
     // The validator settles on the base layer; the callback recreates the state.
     let snap = er.get_account(&state).unwrap();
-    ok(validator.settle(&mut env.svm, &state, &PROGRAM_ID, snap.data.clone(), snap.lamports, 1, true, &stranger.pubkey()));
+    ok(env.validator.settle(&mut env.svm, &state, &PROGRAM_ID, snap.data.clone(), snap.lamports, 1, true, &stranger.pubkey()));
     let acc = env.svm.get_account(&state).unwrap();
     assert_eq!(acc.owner, PROGRAM_ID, "undelegated");
     assert_eq!(acc.data, snap.data);
@@ -99,6 +98,6 @@ fn full_custody_lifecycle_through_delegation() {
     assert_eq!(held.iter().sum::<u64>(), 1_705, "tokens conserved across users");
 
     // Delegating again works after a full round trip.
-    ok(env.exec(&alice, vault::delegate(&alice.pubkey(), &state, 1_000, None)));
+    ok(env.exec(&alice, vault::delegate(&alice.pubkey(), &state, 1_000)));
     assert_eq!(env.svm.get_account(&state).unwrap().owner, DLP_ID);
 }

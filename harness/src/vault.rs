@@ -8,7 +8,7 @@ use super::*;
 /// Program id the vault example is deployed at in tests.
 pub const PROGRAM_ID: Address = Address::new_from_array([0xB7; 32]);
 pub const SO: &str = "build/vault.so";
-pub const STATE_SIZE: usize = 712;
+pub const STATE_SIZE: usize = 744;
 pub const NUM_SLOTS: usize = 16;
 pub const DECIMALS: u8 = 6;
 
@@ -20,10 +20,13 @@ pub fn authority(state: &Address) -> (Address, u8) {
     pda(&[b"auth", state.as_ref()], &PROGRAM_ID)
 }
 
-pub fn init(payer: &Address, mint: &Address, vault: &Address) -> Instruction {
+/// Op 0: `[0, validator]`.
+pub fn init(payer: &Address, mint: &Address, vault: &Address, validator: &Address) -> Instruction {
+    let mut data = vec![0];
+    data.extend(validator.to_bytes());
     Instruction::new_with_bytes(
         PROGRAM_ID,
-        &[0],
+        &data,
         vec![
             AccountMeta::new(*payer, true),
             AccountMeta::new(state_address(mint).0, false),
@@ -81,10 +84,10 @@ pub fn transfer(user: &Address, state: &Address, from: u8, to: u8, amount: u64) 
     Instruction::new_with_bytes(PROGRAM_ID, &data, vec![AccountMeta::new_readonly(*user, true), AccountMeta::new(*state, false)])
 }
 
-/// Op 4: delegate the state (same account list and data tail as the counter's delegate).
-pub fn delegate(payer: &Address, state: &Address, commit_frequency_ms: u32, validator: Option<Address>) -> Instruction {
-    let mut data = counter::delegate_data(commit_frequency_ms, validator);
-    data[0] = 4;
+/// Op 4: `[4, commit_frequency_ms]`; always delegates to the validator stored at Init.
+pub fn delegate(payer: &Address, state: &Address, commit_frequency_ms: u32) -> Instruction {
+    let mut data = vec![4];
+    data.extend(commit_frequency_ms.to_le_bytes());
     let mut accounts = counter::delegate_accounts(payer, state);
     accounts[2] = AccountMeta::new_readonly(PROGRAM_ID, false);
     accounts[3] = AccountMeta::new(pda(&[b"buffer", state.as_ref()], &PROGRAM_ID).0, false);
@@ -112,6 +115,7 @@ pub struct State {
     pub decimals: u8,
     pub mint: Address,
     pub vault: Address,
+    pub validator: Address,
     /// `(owner, balance)`; a free slot has the default (all-zero) owner.
     pub slots: Vec<(Address, u64)>,
 }
@@ -126,7 +130,7 @@ impl State {
                 (key(o), u64::from_le_bytes(data[o + 32..o + 40].try_into().unwrap()))
             })
             .collect();
-        State { bump: data[0], auth_bump: data[1], decimals: data[2], mint: key(8), vault: key(40), slots }
+        State { bump: data[0], auth_bump: data[1], decimals: data[2], mint: key(8), vault: key(40), validator: key(712), slots }
     }
 
     pub fn total(&self) -> u64 {
@@ -134,7 +138,8 @@ impl State {
     }
 }
 
-/// Base layer with the vault program, a mint, its vault and an initialized state.
+/// Base layer with the vault program, a mint, its vault, a registered ER validator and a state
+/// initialized with that validator.
 pub struct Env {
     pub svm: LiteSVM,
     /// Mint authority and payer for fixtures.
@@ -142,6 +147,8 @@ pub struct Env {
     pub mint: Address,
     pub vault: Address,
     pub state: Address,
+    /// The validator stored in the state (the only one it can be delegated to).
+    pub validator: Validator,
     /// Tokens sent straight to the vault (owed to nobody).
     pub donated: u64,
 }
@@ -157,8 +164,9 @@ impl Env {
         let vault = Keypair::new();
         token::create_account(&mut svm, &minter, &vault, &mint, &authority(&state).0, &TOKEN_ID);
         let vault = vault.pubkey();
-        ok(send(&mut svm, &minter, &[init(&minter.pubkey(), &mint, &vault)], &[]));
-        let env = Env { svm, minter, mint, vault, state, donated: 0 };
+        let validator = Validator::new(&mut svm);
+        ok(send(&mut svm, &minter, &[init(&minter.pubkey(), &mint, &vault, &validator.pubkey())], &[]));
+        let env = Env { svm, minter, mint, vault, state, validator, donated: 0 };
         env.check();
         env
     }

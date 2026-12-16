@@ -2,8 +2,8 @@
   MagicExamples.Vault — minimal ER-aware SPL token custody on `MagicSVM` and `MagicSVM.Token`.
 
   One vault per mint. Tokens sit in a classic SPL token account (the *vault*) whose token owner
-  is the vault authority PDA. A program-owned *state* PDA keeps the mint, the vault key and a
-  16-slot ledger of who owns how much. Deposits and withdrawals move real tokens on the base
+  is the vault authority PDA. A program-owned *state* PDA keeps the mint, the vault key, the ER
+  validator chosen at Init and a 16-slot ledger of who owns how much. Deposits and withdrawals move real tokens on the base
   layer. The state can be delegated to an Ephemeral Rollup, where users move ledger balances
   between slots (`Transfer`) without touching tokens; commit + undelegate brings the ledger back
   and withdrawals resume. The vault token account and its authority are never delegated.
@@ -13,7 +13,7 @@
     vault authority  ["auth", state]           token owner of the vault; signs withdrawals
   (`MagicSVM.Token.vaultWithdrawSigned` signs with a 4-byte tag, so the authority seed is "auth".)
 
-  State layout (712 bytes):
+  State layout (744 bytes):
     [0]        bump        u8 (canonical bump of the state PDA)
     [1]        auth_bump   u8 (canonical bump of the vault authority PDA)
     [2]        decimals    u8 (of the mint)
@@ -22,18 +22,19 @@
     [40..72)   vault       pubkey (the SPL token account validated at Init)
     [72..712)  slots       16 x { owner pubkey (32), balance u64 (8) }; slot i at 72 + 40 * i.
                            A slot whose owner is all zeros is free.
+    [712..744) validator   pubkey (the only ER validator the state is ever delegated to)
 
   Instructions (first byte of data is the opcode; flags: W = writable, S = signer; integers LE):
 
   | op | name                | accounts                                                         | data                                              | layer |
   |----|---------------------|------------------------------------------------------------------|---------------------------------------------------|-------|
-  | 0  | Init                | payer(W,S), state(W), mint, vault, system_program                | [0]                                               | base  |
+  | 0  | Init                | payer(W,S), state(W), mint, vault, system_program                | [0, validator pubkey]  (33 bytes)                 | base  |
   | 1  | Deposit             | user(S), state(W), user_token(W), vault(W), mint, token_program  | [1, slot u8, amount u64]  (10 bytes)              | base  |
   | 2  | Withdraw            | user(S), state(W), dst_token(W), vault(W), mint, token_program,  | [2, slot u8, amount u64]  (10 bytes)              | base  |
   |    |                     | vault_authority                                                  |                                                   |       |
   | 3  | Transfer            | user(S), state(W)                                                | [3, from_slot u8, to_slot u8, amount u64] (11 B)  | both  |
-  | 4  | Delegate            | payer(W,S), state(W), owner_program, buffer(W),                  | [4, commit_frequency_ms u32, has_validator u8     | base  |
-  |    |                     | delegation_record(W), delegation_metadata(W), system_program,    |  (0/1), validator 32 bytes if 1]                  |       |
+  | 4  | Delegate            | payer(W,S), state(W), owner_program, buffer(W),                  | [4, commit_frequency_ms u32]  (5 bytes; any       | base  |
+  |    |                     | delegation_record(W), delegation_metadata(W), system_program,    |  further bytes are ignored)                       |       |
   |    |                     | delegation_program                                               |                                                   |       |
   | 5  | Commit              | payer(S), magic_program, magic_context(W), state(W)              | [5]                                               | ER    |
   | 6  | CommitAndUndelegate | payer(S), magic_program, magic_context(W), state(W)              | [6]                                               | ER    |
@@ -49,9 +50,10 @@
     authority PDA, with no delegate and no close authority. Token-2022 mints or accounts fail with
     `IllegalOwner`, a vault owned by anyone else with `IllegalOwner`, everything else with
     `InvalidAccountData`. Tokens already in the vault are not credited to anyone. Lamports
-    pre-funded at the state address are fine.
+    pre-funded at the state address are fine. `validator` must not be all zeros
+    (`InvalidArgument`); it is stored and can never change.
   - Deposit / Withdraw / Transfer need `state` owned by this program (`IllegalOwner` otherwise,
-    e.g. on the base layer while it is delegated), writable and 712 bytes (`InvalidAccountData`);
+    e.g. on the base layer while it is delegated), writable and 744 bytes (`InvalidAccountData`);
     `user` must sign; `amount > 0` and every slot `< 16` (`InvalidArgument`).
   - Deposit: `vault` and `mint` must be the stored keys (`InvalidAccountData`); `token_program`
     must be classic SPL Token (`IncorrectProgramId`). The slot must be free (the user claims it)
@@ -68,7 +70,9 @@
   - Delegate / Commit / CommitAndUndelegate: any signing payer, as in ephemeral-rollups-sdk.
     Delegate needs `state` owned by this program and writable; `buffer` = `["buffer", state]`
     under this program, `delegation_record` / `delegation_metadata` = the delegation program's
-    PDAs for `state`. `commit_frequency_ms = 0xFFFFFFFF` means no periodic commits.
+    PDAs for `state`. `commit_frequency_ms = 0xFFFFFFFF` means no periodic commits. Delegate
+    always delegates to the stored validator: callers cannot choose one (example policy, not a
+    `MagicSVM` rule; `MagicSVM.delegateN` still takes any validator).
   - On the ER only delegated accounts are writable, so Deposit and Withdraw (which write the
     vault) cannot run there; the validator rejects them before execution. The program cannot
     tell the ER from the base layer (the ER's copy of the state is owned by this program), so
@@ -78,12 +82,12 @@
     every instruction, with equality unless someone sent tokens straight to the vault.
 
   Trust and limits (this is an example, not a production vault):
-  - The ER validator the state is delegated to decides the committed ledger (the delegation
-    program accepts commits only from the validator recorded at delegation). Any payer picks
-    that validator at Delegate, as in ephemeral-rollups-sdk, so the ledger is only as safe as
-    every validator the delegation program accepts.
-  - Any payer may delegate, which pauses deposits and withdrawals until someone commits and
-    undelegates on the ER (any payer may do that too).
+  - The validator stored at Init decides the committed ledger and is the only one that can
+    commit or undelegate (the delegation program accepts commits only from the validator recorded
+    at delegation). Whoever runs Init for a mint picks it, first come; check it before depositing.
+    If that validator stops, a delegated state stays delegated and withdrawals stay blocked.
+  - Any payer may delegate (to the stored validator), which pauses deposits and withdrawals
+    until someone commits and undelegates on the ER (any payer may do that too).
   - 16 slots, never freed: anyone can claim free slots with 1-unit deposits.
   - A mint with a freeze authority can have the vault frozen, which blocks withdrawals.
 
@@ -108,13 +112,14 @@ open MagicSVM
 
 namespace MagicExamples.Vault
 
-abbrev STATE_SIZE : UInt64 := 712
+abbrev STATE_SIZE : UInt64 := 744
 abbrev OFF_BUMP : UInt64 := 0
 abbrev OFF_AUTH_BUMP : UInt64 := 1
 abbrev OFF_DECIMALS : UInt64 := 2
 abbrev OFF_MINT : UInt64 := 8
 abbrev OFF_VAULT : UInt64 := 40
 abbrev OFF_SLOTS : UInt64 := 72
+abbrev OFF_VALIDATOR : UInt64 := 712
 abbrev SLOT_SIZE : UInt64 := 40
 abbrev NUM_SLOTS : UInt64 := 16
 
@@ -136,8 +141,8 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   SolanaM.require (i.toUInt64 < NUM_SLOTS) Err.invalidArgument
   return AccountView.dataPtr state + (OFF_SLOTS + i.toUInt64 * SLOT_SIZE)
 
-/-- `op = 0`. -/
-@[noinline] def init (a0 : AccountView) (progId : Ptr) : SolanaM Unit := do
+/-- `op = 0`. `validator` points at the 32-byte validator pubkey in the instruction data. -/
+@[noinline] def init (a0 : AccountView) (progId validator : Ptr) : SolanaM Unit := do
   let payer   := a0
   let state   ← AccountView.nextCursor payer
   let mint    ← AccountView.nextCursor state
@@ -152,6 +157,7 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   SolanaM.require (← AccountView.isWritable state) Err.invalidAccountData
   checkSystemProg sysProg
   SolanaM.require ((← AccountView.dataLen state) == 0) Err.accountAlreadyInitialized
+  SolanaM.require (!(← keyEq4 validator 0 0 0 0)) Err.invalidArgument
 
   -- 96 state seed group, 8 "state", 8 "auth", 8 bumps (state @0, auth @1), 32 PDA out,
   -- 32 auth seed group (2 x 16)
@@ -179,6 +185,7 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   AccountView.writeDataU8 state OFF_DECIMALS decimals
   pubkeyCopy (AccountView.dataPtr state + OFF_MINT) (AccountView.keyPtr mint)
   pubkeyCopy (AccountView.dataPtr state + OFF_VAULT) (AccountView.keyPtr vault)
+  pubkeyCopy (AccountView.dataPtr state + OFF_VALIDATOR) validator
 
 /-- `op = 1` (`withdraw = false`) and `op = 2` (`withdraw = true`): accounts
     `[user, state, token, vault, mint, token_program, (vault_authority)]`, data `[op, slot, amount]`. -/
@@ -239,26 +246,20 @@ abbrev AUTH_TAG : UInt32 := 0x68747561
   storeU64 src 32 (← checkedSub64 (← loadU64 src 32) amount Err.insufficientFunds)
   storeU64 dst 32 (← checkedAdd64 (← loadU64 dst 32) amount)
 
-/-- `op = 4`. `ixPtr`/`ixLen`: full instruction data. -/
-@[noinline] def delegate (a0 : AccountView) (progId ixPtr : Ptr) (ixLen : UInt64) : SolanaM Unit := do
-  SolanaM.require (ixLen >= 6) Err.invalidInstructionData
+/-- `op = 4`: delegate the state to the validator stored at Init. -/
+@[noinline] def delegate (a0 : AccountView) (progId ixPtr : Ptr) : SolanaM Unit := do
   let a ← DelegateAccounts.parse a0
   checkState a.pda progId
   let cfm ← loadU32 ixPtr 1
-  let hasVal ← loadU8 ixPtr 5
-  SolanaM.require (hasVal <= 1) Err.invalidInstructionData
-  let valPtr : Ptr ←
-    if hasVal == 0 then pure 0
-    else
-      SolanaM.require (ixLen >= 38) Err.invalidInstructionData
-      pure (ixPtr + 6)
-  -- Delegation zeroes the state's data: build the seeds ["state", mint] on the stack first.
-  let seeds ← stackAlloc 40
-  storeU32 seeds 0 STATE_SEED_W0
-  storeU8 seeds 4 STATE_SEED_B4
-  pubkeyCopy (seeds + 8) (AccountView.dataPtr a.pda + OFF_MINT)
+  -- Delegation zeroes the state's data: copy the seeds ["state", mint] and the validator to the
+  -- stack first.
+  let buf ← stackAlloc 72
+  storeU32 buf 0 STATE_SEED_W0
+  storeU8 buf 4 STATE_SEED_B4
+  pubkeyCopy (buf + 8) (AccountView.dataPtr a.pda + OFF_MINT)
+  pubkeyCopy (buf + 40) (AccountView.dataPtr a.pda + OFF_VALIDATOR)
   let bump ← AccountView.readDataU8 a.pda OFF_BUMP
-  delegate2 a progId seeds 5 (seeds + 8) 32 bump STATE_SIZE cfm valPtr
+  delegate2 a progId buf 5 (buf + 8) 32 bump STATE_SIZE cfm (buf + 40)
 
 def entrypoint (input : Ptr) : SolanaM Unit := do
   let (n, a0, ix, progId) ← Input.parseIxOnly input
@@ -267,7 +268,8 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
   let op ← loadU8 ix.ptr 0
   if op == 0 then
     SolanaM.require (n >= 5) Err.notEnoughAccountKeys
-    init a0 progId
+    SolanaM.require (ix.len >= 33) Err.invalidInstructionData
+    init a0 progId (ix.ptr + 1)
   else if op == 1 then
     SolanaM.require (n >= 6) Err.notEnoughAccountKeys
     SolanaM.require (ix.len >= 10) Err.invalidInstructionData
@@ -282,7 +284,8 @@ def entrypoint (input : Ptr) : SolanaM Unit := do
     transfer a0 progId ix.ptr
   else if op == 4 then
     SolanaM.require (n >= 8) Err.notEnoughAccountKeys
-    delegate a0 progId ix.ptr ix.len
+    SolanaM.require (ix.len >= 5) Err.invalidInstructionData
+    delegate a0 progId ix.ptr
   else if op == 5 || op == 6 then
     SolanaM.require (n >= 4) Err.notEnoughAccountKeys
     let magicProg ← AccountView.nextCursor a0

@@ -32,7 +32,7 @@ cargo test --manifest-path harness/Cargo.toml
 pnpm -C ts install && pnpm -C ts typecheck && pnpm -C ts test
 ```
 
-Both examples compile CERTIFIED (counter 36592 B, vault 28816 B at the pinned lean-svm).
+Both examples compile CERTIFIED (counter 36592 B, vault 28920 B at the pinned lean-svm).
 
 `magic-build <Module> <Decl> <out.so> [--fast | --require-certified]` tries the certified
 compiler first. If certification fails, it falls back to the fast compiler, prints
