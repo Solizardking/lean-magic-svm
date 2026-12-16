@@ -222,6 +222,24 @@ program id, checks the deployed bytes against the local build, and runs init, de
 delegate, an ER transfer, commit, commit + undelegate and withdraw, printing signatures and CUs.
 It costs about 0.22 SOL of devnet SOL, ~0.2 of it reclaimable with `solana program close`.
 
+Devnet run (2026-12-16): vault program `5KzV46hLFJfyhACkM1memKrJsGRdhtFas2fUrNRAruW9`, deployed
+bytes equal `build/vault.so` (sha256 `daf01857…2cb94`), ER `devnet-as.magicblock.app`
+(validator `MAS1Dt9q…`).
+
+| Step | Layer | CU | Signature |
+|---|---|---:|---|
+| Init | base | 8,975 | `5pQEAqxB…Vessi8V` |
+| Deposit 1000 | base | 1,700 | `4dHLpfEE…z9v1o5jk` |
+| Deposit 1 | base | 1,700 | `3ApxhUFi…cvgs1W3iTTohi` |
+| Delegate | base | 32,741 | `2XWwzVdb…wnzzgC1oCYj` |
+| Transfer 250 | ER | 207 | `2N6dG2A5…DkA8mjWb4SD` |
+| Commit | ER | 22,567 | `3UiJxzY3…mppj7QrwGk` |
+| Commit + undelegate | ER | 22,567 | `QwiFwZGh…n86cw8GFue8S` |
+| Withdraw 750 | base | 1,755 | `2QuXLc4Y…5vBXmUcqDSW` |
+| Withdraw 251 | base | 1,755 | `ipBxdCsP…KgNomSESAqBxdV` |
+
+The vault ended empty. Full signatures are in `build/devnet/lifecycle.log` after a run.
+
 To regenerate the golden vectors: `UPDATE_VECTORS=1 cargo test --manifest-path
 harness/Cargo.toml --test vectors`.
 

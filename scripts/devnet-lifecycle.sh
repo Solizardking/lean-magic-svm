@@ -16,7 +16,7 @@
 # transactions ~0.0003 SOL. About 0.22 SOL in total, ~0.01 SOL of it not recoverable.
 #
 # env: PAYER_KEYPAIR (default ~/.config/solana/id.json; also the upgrade authority),
-#      RPC_URL (default https://api.devnet.solana.com),
+#      RPC_URL (default https://rpc.magicblock.app/devnet; the public devnet RPC rate-limits the status polling),
 #      ER_RPC_URL (default https://devnet-as.magicblock.app),
 #      VALIDATOR (default MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57, the devnet-as identity)
 set -euo pipefail
@@ -28,7 +28,7 @@ if [[ ${DEVNET_CONFIRM:-} != yes ]]; then
   exit 2
 fi
 payer=${PAYER_KEYPAIR:-$HOME/.config/solana/id.json}
-rpc=${RPC_URL:-https://api.devnet.solana.com}
+rpc=${RPC_URL:-https://rpc.magicblock.app/devnet}
 er_rpc=${ER_RPC_URL:-https://devnet-as.magicblock.app}
 validator=${VALIDATOR:-MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57}
 sol=(--url "$rpc" --keypair "$payer")
