@@ -143,13 +143,14 @@ pub fn send(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], fake_signer
     svm.send_transaction(tx)
 }
 
-/// [`send`] on the ER simulation, enforcing what the real ER validator enforces before execution:
-/// every writable account must be delegated (`delegated`), a signer (fee payers and users), or
-/// the Magic context. Anything else (for example a base-layer SPL vault) is rejected with
-/// `InvalidWritableAccount` and nothing runs.
+/// [`send`] on the ER simulation, enforcing the ER engine's account rule (magicblock-engine
+/// `access_is_valid`): every writable account other than the fee payer must be delegated
+/// (`delegated`) or the Magic context. Signing does not exempt an account. Anything else (for
+/// example a base-layer SPL vault) is rejected with `InvalidWritableAccount`. (The engine checks
+/// after execution and discards the result; here nothing runs.)
 pub fn send_er(svm: &mut LiteSVM, payer: &Keypair, ixs: &[Instruction], delegated: &[Address]) -> TxResult {
     let blocked = ixs.iter().flat_map(|ix| &ix.accounts).any(|m| {
-        m.is_writable && !m.is_signer && m.pubkey != MAGIC_CONTEXT_ID && !delegated.contains(&m.pubkey)
+        m.is_writable && m.pubkey != payer.pubkey() && m.pubkey != MAGIC_CONTEXT_ID && !delegated.contains(&m.pubkey)
     });
     if blocked {
         return Err(FailedTransactionMetadata { err: TransactionError::InvalidWritableAccount, meta: Default::default() });

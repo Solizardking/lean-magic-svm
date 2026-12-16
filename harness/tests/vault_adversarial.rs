@@ -317,6 +317,13 @@ fn deposit_withdraw_rejected_while_delegated() {
     for ix in [env.deposit_ix(&u.pubkey(), 0, 10), env.withdraw_ix(&u.pubkey(), 0, 10)] {
         assert_eq!(send_er(&mut er, &u, &[ix], &[state]).unwrap_err().err, TransactionError::InvalidWritableAccount);
     }
+    // Signing does not exempt a token account: keypair-backed token accounts marked as signers
+    // are still non-delegated writable accounts.
+    for mut ix in [env.deposit_ix(&u.pubkey(), 0, 10), env.withdraw_ix(&u.pubkey(), 0, 10)] {
+        ix.accounts[2].is_signer = true;
+        ix.accounts[3].is_signer = true;
+        assert_eq!(send_er(&mut er, &u, &[ix], &[state]).unwrap_err().err, TransactionError::InvalidWritableAccount);
+    }
     // Delegating twice fails (the delegation program owns the state now).
     let ix = vault::delegate(&payer.pubkey(), &state, u32::MAX);
     assert_eq!(ix_err(send(&mut env.svm, &payer, &[ix], &[])), E::IllegalOwner, "double delegate");
